@@ -63,6 +63,7 @@ import type {
   AersMetadata,
   AersRecord,
   BackupPayload,
+  CompactContractSnapshot,
   FileUploadHistoryEntry,
   MonthlySnapshot,
   MrpEnrichment,
@@ -98,7 +99,10 @@ import {
   fetchLiveCloudData,
   hydratePermanentGithubToken,
   publishLiveCloudData,
+  readCompactLookupFromIDB,
+  setSessionAdminToken,
   subscribeLocalTabUpdates,
+  writeCompactLookupToIDB,
 } from './utils/githubSync';
 import {
   DEFAULT_WEEKLY_BACKUP_SCHEDULE,
@@ -518,6 +522,14 @@ function sanitizeStaffAssignmentsWithReport(
         return Number.isFinite(parsed) ? parsed : 0;
       };
 
+      const optFinite = (val: unknown): number | undefined => {
+        if (val === undefined || val === null || val === '') return undefined;
+        const parsed = Number(val);
+        return Number.isFinite(parsed) ? parsed : undefined;
+      };
+      const optStr = (val: unknown): string | undefined =>
+        typeof val === 'string' && val.trim() ? val.trim() : undefined;
+
       result.push({
         contractNo,
         staffName,
@@ -527,11 +539,20 @@ function sanitizeStaffAssignmentsWithReport(
             ? item.assignedAt.trim()
             : getTodayISO(),
         assignedOpAge: toFiniteNum(item.assignedOpAge),
+        assignedOpDebtor: optFinite(item.assignedOpDebtor),
         assignedDebtor: toFiniteNum(item.assignedDebtor),
+        assignedOpNpl: optFinite(item.assignedOpNpl),
         assignedNpl: toFiniteNum(item.assignedNpl),
         assignedDue: toFiniteNum(item.assignedDue),
         assignedCollection: toFiniteNum(item.assignedCollection),
-        note: typeof item.note === 'string' && item.note.trim() ? item.note.trim() : undefined,
+        assignedCusName: optStr(item.assignedCusName),
+        assignedCurrentAge: optFinite(item.assignedCurrentAge),
+        assignedActualDpd: optFinite(item.assignedActualDpd),
+        assignedLastPayDate: optStr(item.assignedLastPayDate),
+        assignedLastPaidAmount: optFinite(item.assignedLastPaidAmount),
+        assignedAssignEfforts: optFinite(item.assignedAssignEfforts),
+        assignedTotalEfforts: optFinite(item.assignedTotalEfforts),
+        note: optStr(item.note),
       });
     });
 
@@ -1034,6 +1055,20 @@ export default function App() {
       : new Map<string, MrpEnrichment>();
   });
 
+  const [compactLookup, setCompactLookup] = useState<
+    Record<string, CompactContractSnapshot>
+  >({});
+  const compactLookupRef = useRef<Record<string, CompactContractSnapshot>>({});
+  useEffect(() => {
+    compactLookupRef.current = compactLookup;
+  }, [compactLookup]);
+
+  const staffAssignmentsRef = useRef<StaffAssignedContract[]>(staffAssignments);
+  useEffect(() => {
+    staffAssignmentsRef.current = staffAssignments;
+  }, [staffAssignments]);
+  const lastLocalStaffMutationRef = useRef<number>(0);
+
   const [selectedOfficer, setSelectedOfficer] = useState<string>('ALL');
   const [animKey, setAnimKey] = useState(0);
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
@@ -1044,6 +1079,24 @@ export default function App() {
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const isAdmin = Boolean(adminToken);
+
+  useEffect(() => {
+    setSessionAdminToken(adminToken);
+  }, [adminToken]);
+
+  useEffect(() => {
+    readCompactLookupFromIDB()
+      .then((cached) => {
+        if (
+          cached &&
+          Object.keys(cached).length > 0 &&
+          Object.keys(compactLookupRef.current).length === 0
+        ) {
+          setCompactLookup(cached);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const [snapshotMode, setSnapshotMode] = useState<SnapshotMode>('off');
   const [hoverSnapEnabled, setHoverSnapEnabled] = useState<boolean>(true);
@@ -1130,6 +1183,15 @@ export default function App() {
             totalDropped += mrpReport.droppedCount;
           }
 
+          if (isPlainObject(cloud.compactLookup)) {
+            const nextLookup = cloud.compactLookup as Record<
+              string,
+              CompactContractSnapshot
+            >;
+            setCompactLookup(nextLookup);
+            writeCompactLookupToIDB(nextLookup).catch(() => {});
+          }
+
           if (cloud.openingBaseline !== undefined) {
             setOpeningBaseline(
               sanitizeOpeningBaseline(cloud.openingBaseline, 'cloud:openingBaseline'),
@@ -1145,7 +1207,9 @@ export default function App() {
             totalDropped += snapReport.droppedCount;
           }
 
-          if (cloud.staffAssignments !== undefined) {
+          const recentlyMutatedStaff =
+            options?.background && Date.now() - lastLocalStaffMutationRef.current < 15_000;
+          if (cloud.staffAssignments !== undefined && !recentlyMutatedStaff) {
             const staffReport = sanitizeStaffAssignmentsWithReport(
               cloud.staffAssignments,
               'cloud:staffAssignments',
@@ -1256,13 +1320,18 @@ export default function App() {
     aersRecords?: AersRecord[];
     aersMeta?: AersMetadata | null;
     mrpMap?: Map<string, MrpEnrichment>;
+    compactLookup?: Record<string, CompactContractSnapshot>;
     openingBaseline?: OpeningOfficerBaseline | null;
     monthlySnapshots?: MonthlySnapshot[];
     staffAssignments?: StaffAssignedContract[];
     uploadHistory?: FileUploadHistoryEntry[];
   }) => {
-    const ghToken = await hydratePermanentGithubToken();
-    if (!ghToken) return false;
+    const ghToken = (await hydratePermanentGithubToken()).trim();
+    const onGithubPages =
+      typeof window !== 'undefined' &&
+      window.location.hostname.toLowerCase().endsWith('.github.io');
+    const canSaveServer = !onGithubPages && Boolean(adminToken);
+    if (!ghToken && !canSaveServer) return false;
 
     const activeSys = captureSystemActiveDateTime();
     const payload = {
@@ -1271,20 +1340,26 @@ export default function App() {
       aersRecords: override?.aersRecords ?? aersRecords,
       aersMeta: override?.aersMeta !== undefined ? override.aersMeta : aersMeta,
       mrpMap: Object.fromEntries(override?.mrpMap ?? mrpMap),
+      compactLookup:
+        override?.compactLookup !== undefined ? override.compactLookup : compactLookup,
       openingBaseline:
         override?.openingBaseline !== undefined
           ? override.openingBaseline
           : openingBaseline,
       trackedContracts: [],
       monthlySnapshots: override?.monthlySnapshots ?? monthlySnapshots,
-      staffAssignments: override?.staffAssignments ?? staffAssignments,
+      staffAssignments: override?.staffAssignments ?? staffAssignmentsRef.current,
       uploadHistory: override?.uploadHistory ?? uploadHistory,
     };
 
-    await publishLiveCloudData(payload, ghToken);
+    const result = await publishLiveCloudData(
+      payload,
+      ghToken,
+      adminToken || undefined,
+    );
     lastCloudUpdatedAtRef.current = payload.updatedAt;
     setLastCloudSyncAt(activeSys.displayLabel);
-    return true;
+    return result.savedToServer || result.syncedToGithub;
   };
 
   useEffect(() => {
@@ -1729,6 +1804,66 @@ export default function App() {
     );
     setOpeningBaseline(nextBaseline);
 
+    const nextCompactLookup =
+      parsed.compactAllContracts && Object.keys(parsed.compactAllContracts).length > 0
+        ? parsed.compactAllContracts
+        : compactLookup;
+    if (parsed.compactAllContracts && Object.keys(parsed.compactAllContracts).length > 0) {
+      setCompactLookup(nextCompactLookup);
+      writeCompactLookupToIDB(nextCompactLookup).catch(() => {});
+    }
+
+    const aersByNo = new Map<string, AersRecord>();
+    cleanParsedRecords.forEach((rec) => {
+      if (rec.contractNo) aersByNo.set(normalizeContractNo(rec.contractNo), rec);
+    });
+    const refreshedStaffAssignments = staffAssignmentsRef.current.map((a) => {
+      const k = normalizeContractNo(a.contractNo);
+      const rec = aersByNo.get(k);
+      const snap = nextCompactLookup[k];
+      if (!rec && !snap) return a;
+      return {
+        ...a,
+        assignedOpAge:
+          Number(rec?.opAge ?? snap?.oa ?? a.assignedOpAge) || a.assignedOpAge,
+        assignedOpDebtor:
+          Number(rec?.opBalDebtor ?? snap?.od ?? a.assignedOpDebtor ?? a.assignedDebtor) || 0,
+        assignedDebtor:
+          Number(rec?.closingDebtor ?? snap?.cd ?? a.assignedDebtor) || 0,
+        assignedOpNpl:
+          Number(rec?.opNpl ?? snap?.on ?? a.assignedOpNpl ?? a.assignedNpl) || 0,
+        assignedNpl: Number(rec?.npl ?? snap?.np ?? a.assignedNpl) || 0,
+        assignedDue:
+          Number(
+            rec?.currentMonthDue ||
+              rec?.dueBudgetMonth ||
+              snap?.du ||
+              a.assignedDue,
+          ) || 0,
+        assignedCollection:
+          Number(rec?.totalCollection ?? snap?.co ?? a.assignedCollection) || 0,
+        assignedCusName:
+          (rec?.cusName || snap?.c || a.assignedCusName || '').trim() || undefined,
+        assignedCurrentAge:
+          Number(rec?.currentAge ?? snap?.ca ?? a.assignedCurrentAge) || 0,
+        assignedActualDpd:
+          Number(rec?.actualDpd ?? snap?.dp ?? a.assignedActualDpd) || 0,
+        assignedLastPayDate:
+          (rec?.lastPayDate || snap?.lp || a.assignedLastPayDate || '').trim() ||
+          undefined,
+        assignedLastPaidAmount:
+          Number(rec?.lastPaidAmount ?? snap?.la ?? a.assignedLastPaidAmount) || 0,
+        assignedAssignEfforts:
+          Number(rec?.assignOfficerEfforts ?? snap?.ae ?? a.assignedAssignEfforts) || 0,
+        assignedTotalEfforts:
+          Number(rec?.totalEfforts ?? snap?.te ?? a.assignedTotalEfforts) || 0,
+      };
+    });
+    if (refreshedStaffAssignments.length > 0) {
+      lastLocalStaffMutationRef.current = Date.now();
+      setStaffAssignments(refreshedStaffAssignments);
+    }
+
     setAersRecords(cleanParsedRecords);
     setAersMeta(stampedMeta);
     setAnimKey((k) => k + 1);
@@ -1738,7 +1873,8 @@ export default function App() {
     const dailySnapshot = buildDailyAersSnapshot(
       cleanParsedRecords,
       stampedMeta,
-      staffAssignments,
+      refreshedStaffAssignments,
+      nextCompactLookup,
     );
     const existingIdx = monthlySnapshots.findIndex(
       (s) => s.snapshotDate === dailySnapshot.snapshotDate,
@@ -1786,10 +1922,11 @@ export default function App() {
         stampedMeta.bmBranchSnapshot?.totalClosingNpl ??
         dailySnapshot.trackedNpl,
       snapshotAction: snapAction,
-      cloudSyncStatus: hasToken ? 'published_live' : 'local_only',
-      cloudSyncNote: hasToken
-        ? 'Auto-published live to URL & Windows PC Apps'
-        : 'Saved locally — add GitHub Token in Admin to auto-publish live',
+      cloudSyncStatus: hasToken || adminToken ? 'published_live' : 'local_only',
+      cloudSyncNote:
+        hasToken || adminToken
+          ? 'Auto-published live to Server, URL & Windows PC Apps'
+          : 'Saved locally — add GitHub Token in Admin to auto-publish live',
       uploadedBy: 'Admin',
     };
 
@@ -1802,12 +1939,14 @@ export default function App() {
         aersRecords: cleanParsedRecords,
         aersMeta: stampedMeta,
         mrpMap: effectiveMrpMap,
+        compactLookup: nextCompactLookup,
         openingBaseline: nextBaseline,
         monthlySnapshots: nextSnapshots,
+        staffAssignments: refreshedStaffAssignments,
         uploadHistory: optimisticHistory,
       });
       if (published) {
-        cloudNote = ' · Auto-Published LIVE to URL & PC Apps!';
+        cloudNote = ' · Auto-Published LIVE to Server & Cloud!';
       }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'Failed';
@@ -1827,7 +1966,7 @@ export default function App() {
 
     showToast(
       `AERS Loaded (${activeSys.displayLabel})`,
-      `${cleanParsedRecords.length.toLocaleString()} accounts · ${snapAction}${cloudNote}`,
+      `${cleanParsedRecords.length.toLocaleString()} accounts (${Object.keys(nextCompactLookup).length.toLocaleString()} indexed) · ${snapAction}${cloudNote}`,
       'success',
     );
   };
@@ -1870,82 +2009,141 @@ export default function App() {
     );
   };
 
-  const handleAssignStaffBulk = (newItems: StaffAssignedContract[]) => {
+  const handleAssignStaffBulk = async (newItems: StaffAssignedContract[]) => {
     if (newItems.length === 0) return;
-    setStaffAssignments((prev) => {
-      const incomingKeys = new Set(
-        newItems.map((item) => `${item.monthKey}::${normalizeContractNo(item.contractNo)}`),
+    if (!isAdmin) {
+      setAdminModalOpen(true);
+      showToast(
+        'Admin Login Required to Save on Server',
+        'Please unlock Admin mode first so manual Assign User contracts save permanently to the server & live sync.',
+        'error',
       );
-      const retained = prev.filter(
-        (existing) =>
-          !incomingKeys.has(
-            `${existing.monthKey}::${normalizeContractNo(existing.contractNo)}`,
-          ),
-      );
-      const next = [...newItems, ...retained];
-      if (isAdmin) {
-        pushToLiveCloudIfConfigured({ staffAssignments: next }).catch(() => {});
-      }
-      return next;
-    });
+      return;
+    }
+
+    const incomingKeys = new Set(
+      newItems.map(
+        (item) => `${item.monthKey}::${normalizeContractNo(item.contractNo)}`,
+      ),
+    );
+    const retained = staffAssignmentsRef.current.filter(
+      (existing) =>
+        !incomingKeys.has(
+          `${existing.monthKey}::${normalizeContractNo(existing.contractNo)}`,
+        ),
+    );
+    const next = [...newItems, ...retained];
+    lastLocalStaffMutationRef.current = Date.now();
+    staffAssignmentsRef.current = next;
+    setStaffAssignments(next);
+
     const targetStaff = newItems[0]?.staffName ?? 'Staff';
     const targetMonth = newItems[0]?.monthKey ?? '';
-    showToast(
-      'Follow-Up Contracts Assigned',
-      `Assigned ${newItems.length} contract${newItems.length === 1 ? '' : 's'} to ${targetStaff} (${targetMonth}).`,
-      'success',
-    );
+
+    try {
+      const saved = await pushToLiveCloudIfConfigured({ staffAssignments: next });
+      showToast(
+        saved ? 'Assigned & Saved to Server' : 'Assigned Locally',
+        saved
+          ? `Saved ${newItems.length} contract${newItems.length === 1 ? '' : 's'} to ${targetStaff} (${targetMonth}) on Server & Live Sync.`
+          : `Assigned ${newItems.length} contracts locally. Unlock GitHub Token in Admin to publish to remote URLs.`,
+        saved ? 'success' : 'info',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Server sync error';
+      showToast(
+        'Server Sync Warning',
+        `Assigned ${newItems.length} contracts locally, but server/cloud save failed: ${msg}`,
+        'error',
+      );
+    }
   };
 
-  const handleRemoveStaffAssignment = (
+  const handleRemoveStaffAssignment = async (
     staffName: string,
     monthKey: string,
     contractNo: string,
   ) => {
-    const norm = normalizeContractNo(contractNo);
-    setStaffAssignments((prev) => {
-      const next = prev.filter(
-        (item) =>
-          !(
-            item.staffName === staffName &&
-            item.monthKey === monthKey &&
-            normalizeContractNo(item.contractNo) === norm
-          ),
+    if (!isAdmin) {
+      setAdminModalOpen(true);
+      showToast(
+        'Admin Login Required to Modify Server Data',
+        'Please unlock Admin mode first so changes persist on the server.',
+        'error',
       );
-      if (isAdmin) {
-        pushToLiveCloudIfConfigured({ staffAssignments: next }).catch(() => {});
-      }
-      return next;
-    });
-    showToast(
-      'Assignment Removed',
-      `Removed ${contractNo} from ${staffName} (${monthKey}).`,
-      'info',
+      return;
+    }
+
+    const norm = normalizeContractNo(contractNo);
+    const next = staffAssignmentsRef.current.filter(
+      (item) =>
+        !(
+          item.staffName === staffName &&
+          item.monthKey === monthKey &&
+          normalizeContractNo(item.contractNo) === norm
+        ),
     );
+    lastLocalStaffMutationRef.current = Date.now();
+    staffAssignmentsRef.current = next;
+    setStaffAssignments(next);
+
+    try {
+      const saved = await pushToLiveCloudIfConfigured({ staffAssignments: next });
+      showToast(
+        saved ? 'Assignment Removed & Saved' : 'Assignment Removed Locally',
+        `Removed ${contractNo} from ${staffName} (${monthKey}).`,
+        'info',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Server sync error';
+      showToast(
+        'Server Sync Warning',
+        `Removed locally, but server/cloud save failed: ${msg}`,
+        'error',
+      );
+    }
   };
 
-  const handleClearStaffMonth = (staffName: string, monthKey: string) => {
-    setStaffAssignments((prev) => {
-      const next = prev.filter((item) => {
-        if (item.monthKey !== monthKey) return true;
-        if (staffName === 'ALL') return false;
-        return item.staffName !== staffName;
-      });
-      if (isAdmin) {
-        pushToLiveCloudIfConfigured({ staffAssignments: next }).catch(() => {});
-      }
-      return next;
+  const handleClearStaffMonth = async (staffName: string, monthKey: string) => {
+    if (!isAdmin) {
+      setAdminModalOpen(true);
+      showToast(
+        'Admin Login Required to Modify Server Data',
+        'Please unlock Admin mode first so clearing persists on the server.',
+        'error',
+      );
+      return;
+    }
+
+    const next = staffAssignmentsRef.current.filter((item) => {
+      if (item.monthKey !== monthKey) return true;
+      if (staffName === 'ALL') return false;
+      return item.staffName !== staffName;
     });
-    showToast(
-      'Assignments Cleared',
-      staffName === 'ALL'
-        ? `Cleared all staff assignments for ${monthKey}.`
-        : `Cleared ${staffName}'s assignments for ${monthKey}.`,
-      'info',
-    );
+    lastLocalStaffMutationRef.current = Date.now();
+    staffAssignmentsRef.current = next;
+    setStaffAssignments(next);
+
+    try {
+      await pushToLiveCloudIfConfigured({ staffAssignments: next });
+      showToast(
+        'Assignments Cleared & Saved to Server',
+        staffName === 'ALL'
+          ? `Cleared all staff assignments for ${monthKey} on server.`
+          : `Cleared ${staffName}'s assignments for ${monthKey} on server.`,
+        'info',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Server sync error';
+      showToast(
+        'Server Sync Warning',
+        `Cleared locally, but server/cloud save failed: ${msg}`,
+        'error',
+      );
+    }
   };
 
-  const handleLogTodayStaffSnapshot = () => {
+  const handleLogTodayStaffSnapshot = async () => {
     if (!isAdmin) {
       setAdminModalOpen(true);
       return;
@@ -1959,7 +2157,8 @@ export default function App() {
         totalContractsCount: aersRecords.length,
         isSampleData: false,
       },
-      staffAssignments,
+      staffAssignmentsRef.current,
+      compactLookup,
     );
     const existingIdx = monthlySnapshots.findIndex(
       (s) => s.snapshotDate === todaySnap.snapshotDate,
@@ -1976,7 +2175,7 @@ export default function App() {
     }
     nextSnapshots.sort((a, b) => a.snapshotDate.localeCompare(b.snapshotDate));
     setMonthlySnapshots(nextSnapshots);
-    pushToLiveCloudIfConfigured({ monthlySnapshots: nextSnapshots }).catch(() => {});
+    await pushToLiveCloudIfConfigured({ monthlySnapshots: nextSnapshots }).catch(() => {});
     showToast(
       'Daily Performance Snapshot Logged',
       `Saved ${todaySnap.snapshotDate} daily collection progress for all assigned officers.`,
@@ -2003,6 +2202,7 @@ export default function App() {
       monthlySnapshots,
       aersMeta,
       aersMasterList: aersRecords,
+      compactLookup,
       openingBaseline,
       staffAssignments,
       uploadHistory,
@@ -2115,6 +2315,15 @@ export default function App() {
         setOpeningBaseline(nextBaseline);
       }
 
+      if (isPlainObject(parsed.compactLookup)) {
+        const nextLookup = parsed.compactLookup as Record<
+          string,
+          CompactContractSnapshot
+        >;
+        setCompactLookup(nextLookup);
+        writeCompactLookupToIDB(nextLookup).catch(() => {});
+      }
+
       if (parsed.staffAssignments !== undefined) {
         const staffReport = sanitizeStaffAssignmentsWithReport(
           parsed.staffAssignments,
@@ -2167,10 +2376,11 @@ export default function App() {
           'ALL',
         ).totalContracts,
         snapshotAction: `Restored ${restoredSnapCount} snapshots`,
-        cloudSyncStatus: canPublish ? 'published_live' : 'local_only',
-        cloudSyncNote: canPublish
-          ? 'Auto-published restored backup live to URL & PC Apps'
-          : 'Restored locally (unlock Admin + GitHub Token to publish live)',
+        cloudSyncStatus: canPublish || isAdmin ? 'published_live' : 'local_only',
+        cloudSyncNote:
+          canPublish || isAdmin
+            ? 'Auto-published restored backup live to Server & Cloud'
+            : 'Restored locally (unlock Admin + GitHub Token to publish live)',
         uploadedBy: isAdmin ? 'Admin' : 'Local User',
       };
 
@@ -2183,6 +2393,9 @@ export default function App() {
           const published = await pushToLiveCloudIfConfigured({
             aersRecords: nextAers,
             aersMeta: nextMeta,
+            compactLookup: isPlainObject(parsed.compactLookup)
+              ? (parsed.compactLookup as Record<string, CompactContractSnapshot>)
+              : compactLookup,
             openingBaseline: nextBaseline,
             monthlySnapshots: nextSnapshots,
             staffAssignments: nextStaff,
@@ -2247,7 +2460,7 @@ export default function App() {
       closingNplAmount: aersMeta?.bmBranchSnapshot?.totalClosingNpl,
       snapshotAction: 'Manual live broadcast to all users',
       cloudSyncStatus: 'published_live',
-      cloudSyncNote: 'Published live to Web URL & installed Windows PC Apps',
+      cloudSyncNote: 'Published live to Server, Web URL & installed Windows PC Apps',
       uploadedBy: 'Admin',
     };
 
@@ -2285,11 +2498,13 @@ export default function App() {
     setAersRecords([]);
     setAersMeta(null);
     setMrpMap(new Map());
+    setCompactLookup({});
     setOpeningBaseline(null);
     setMonthlySnapshots([]);
     setStaffAssignments([]);
     setUploadHistory([]);
     setSelectedOfficer('ALL');
+    writeCompactLookupToIDB({}).catch(() => {});
     localStorage.removeItem(STORAGE_KEYS.AERS_MASTER);
     localStorage.removeItem(STORAGE_KEYS.AERS_META);
     localStorage.removeItem(STORAGE_KEYS.MRP_MAP);
@@ -2303,6 +2518,7 @@ export default function App() {
       aersRecords: [],
       aersMeta: null,
       mrpMap: new Map(),
+      compactLookup: {},
       openingBaseline: null,
       monthlySnapshots: [],
       staffAssignments: [],
@@ -2915,6 +3131,7 @@ export default function App() {
                   aersRecords={aersRecords}
                   aersMeta={aersMeta}
                   mrpMap={mrpMap}
+                  compactLookup={compactLookup}
                   openingBaseline={openingBaseline}
                   monthlySnapshots={monthlySnapshots}
                   selectedOfficer={selectedOfficer}
@@ -2980,7 +3197,9 @@ export default function App() {
             <SectionSafeBoundary name="Assign User Follow-Up Dashboard" resetKey={animKey}>
               <StaffFollowUpMonitorPanel
                 aersRecords={aersRecords}
+                aersMeta={aersMeta}
                 mrpMap={mrpMap}
+                compactLookup={compactLookup}
                 assignments={staffAssignments}
                 monthlySnapshots={monthlySnapshots}
                 isDark={isDark}
@@ -3053,6 +3272,8 @@ export default function App() {
               <XpRewardsHubPanel
                 aersRecords={aersRecords}
                 aersMeta={aersMeta}
+                mrpMap={mrpMap}
+                compactLookup={compactLookup}
                 staffAssignments={staffAssignments}
               />
             </SectionSafeBoundary>

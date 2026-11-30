@@ -4,12 +4,15 @@ import {
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
+  Award,
   CalendarClock,
   CheckCircle2,
   Clock,
   ClipboardCheck,
+  Crown,
   History,
   Layers,
+  Medal,
   PhoneCall,
   Plus,
   Save,
@@ -17,6 +20,7 @@ import {
   Trash2,
   TrendingDown,
   TrendingUp,
+  Trophy,
   UserCheck,
   Users,
   X,
@@ -36,7 +40,9 @@ import {
 } from 'recharts';
 import {
   STAFF_FOLLOWUP_NAMES,
+  type AersMetadata,
   type AersRecord,
+  type CompactContractSnapshot,
   type MonthlySnapshot,
   type MrpEnrichment,
   type StaffAssignedContract,
@@ -45,9 +51,12 @@ import {
   CAMPAIGN_MONTHS,
   formatCompactRs,
   formatCurrencyRs,
+  getActiveReportMonthKey,
   getTodayISO,
+  isContractPaidInMonth,
   isWorstCategory,
   normalizeContractNo,
+  normalizeDateToIso,
 } from '../utils/recoveryEngine';
 import { useLanguage } from '../contexts/LanguageContext';
 import { OfficerPerformanceHeatmap } from './OfficerPerformanceHeatmap';
@@ -57,7 +66,9 @@ import { WorstCaseProductBadge } from './WorstCaseProductBadge';
 
 interface StaffFollowUpMonitorPanelProps {
   aersRecords: AersRecord[];
+  aersMeta?: AersMetadata | null;
   mrpMap?: Map<string, MrpEnrichment>;
+  compactLookup?: Record<string, CompactContractSnapshot>;
   assignments: StaffAssignedContract[];
   monthlySnapshots?: MonthlySnapshot[];
   isDark: boolean;
@@ -86,7 +97,9 @@ interface EvaluatedStaffContract {
   ageVariance: number;
   trend: 'reducing' | 'steady' | 'worsening';
   actualDpd: number;
+  opDebtor: number;
   closingDebtor: number;
+  debtorReduction: number;
   closingNpl: number;
   assignEfforts: number;
   totalEfforts: number;
@@ -94,6 +107,11 @@ interface EvaluatedStaffContract {
   isWorst: boolean;
   nplReason: string;
   worstCaseProduct: string;
+}
+
+interface StaffXpTier {
+  name: string;
+  badgeClass: string;
 }
 
 interface StaffMemberStats {
@@ -106,6 +124,10 @@ interface StaffMemberStats {
   totalCollection: number;
   totalPendingDue: number;
   collectionPct: number;
+  totalOpDebtor: number;
+  totalClosingDebtor: number;
+  debtorReduction: number;
+  debtorReductionPct: number;
   avgOpAge: number;
   avgClosingAge: number;
   avgAgeVariance: number;
@@ -115,6 +137,45 @@ interface StaffMemberStats {
   assignEfforts: number;
   zeroEffortCount: number;
   overallTrend: 'reducing' | 'steady' | 'worsening' | 'idle';
+  xp: number;
+  level: number;
+  tier: StaffXpTier;
+}
+
+function getStaffXpTier(xp: number): StaffXpTier {
+  if (xp >= 7000) {
+    return {
+      name: 'Diamond',
+      badgeClass:
+        'bg-red-100 text-red-900 border-red-300 dark:bg-red-950/60 dark:text-red-300 dark:border-red-800',
+    };
+  }
+  if (xp >= 4500) {
+    return {
+      name: 'Platinum',
+      badgeClass:
+        'bg-sky-100 text-sky-900 border-sky-300 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800',
+    };
+  }
+  if (xp >= 2500) {
+    return {
+      name: 'Gold',
+      badgeClass:
+        'bg-yellow-100 text-yellow-900 border-yellow-300 dark:bg-yellow-950/60 dark:text-yellow-300 dark:border-yellow-800',
+    };
+  }
+  if (xp >= 1000) {
+    return {
+      name: 'Silver',
+      badgeClass:
+        'bg-zinc-200 text-zinc-800 border-zinc-300 dark:bg-zinc-800 dark:text-zinc-200 dark:border-zinc-700',
+    };
+  }
+  return {
+    name: 'Bronze',
+    badgeClass:
+      'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800',
+  };
 }
 
 function getDefaultMonthKey(): string {
@@ -138,7 +199,9 @@ const PAGE_SIZE = 25;
 
 export function StaffFollowUpMonitorPanel({
   aersRecords,
+  aersMeta,
   mrpMap,
+  compactLookup,
   assignments,
   monthlySnapshots = [],
   isDark,
@@ -165,6 +228,11 @@ export function StaffFollowUpMonitorPanel({
   const [modalPage, setModalPage] = useState(1);
   const [confirmClearModal, setConfirmClearModal] = useState(false);
 
+  const activeReportMonth = useMemo(
+    () => getActiveReportMonthKey(aersMeta),
+    [aersMeta],
+  );
+
   const monthOptions = useMemo(() => {
     const keys = new Set<string>([getDefaultMonthKey()]);
     CAMPAIGN_MONTHS.forEach((m) => keys.add(m.monthKey));
@@ -184,16 +252,23 @@ export function StaffFollowUpMonitorPanel({
     return map;
   }, [aersRecords]);
 
-  const monthAssignments = useMemo(
-    () => assignments.filter((a) => a.monthKey === selectedMonth),
-    [assignments, selectedMonth],
-  );
+  // Unique ID in Assign User evaluation is contractNo per monthKey
+  const monthAssignments = useMemo(() => {
+    const deduped = new Map<string, StaffAssignedContract>();
+    assignments.forEach((a) => {
+      if (a.monthKey !== selectedMonth) return;
+      const normNo = normalizeContractNo(a.contractNo);
+      if (!normNo) return;
+      deduped.set(normNo, a);
+    });
+    return Array.from(deduped.values());
+  }, [assignments, selectedMonth]);
 
   const parsedBulkTokens = useMemo(() => {
     const tokens = bulkInput
       .split(/[\s,;|\t\n\r]+/)
-      .map((t) => normalizeContractNo(t))
-      .filter((t) => t.length >= 4);
+      .map((tok) => normalizeContractNo(tok))
+      .filter((tok) => tok.length >= 4);
     return Array.from(new Set(tokens));
   }, [bulkInput]);
 
@@ -211,7 +286,9 @@ export function StaffFollowUpMonitorPanel({
     let newCount = 0;
 
     parsedBulkTokens.forEach((tok) => {
-      if (aersByNo.has(tok)) matchedAers += 1;
+      if (aersByNo.has(tok) || compactLookup?.[tok] || mrpMap?.has(tok)) {
+        matchedAers += 1;
+      }
       if (existingForStaffMonth.has(tok)) {
         duplicates += 1;
       } else {
@@ -225,7 +302,7 @@ export function StaffFollowUpMonitorPanel({
       duplicates,
       newCount,
     };
-  }, [parsedBulkTokens, aersByNo, existingForStaffMonth]);
+  }, [parsedBulkTokens, aersByNo, compactLookup, mrpMap, existingForStaffMonth]);
 
   const handleAssignSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -237,9 +314,13 @@ export function StaffFollowUpMonitorPanel({
     parsedBulkTokens.forEach((tok) => {
       if (existingForStaffMonth.has(tok)) return;
       const aers = aersByNo.get(tok);
-      const opAge = Number(aers?.opAge ?? aers?.currentAge) || 0;
-      const due = Number(aers?.currentMonthDue || aers?.dueBudgetMonth) || 0;
-      const coll = Number(aers?.totalCollection) || 0;
+      const snap = compactLookup?.[tok];
+      const mrp = mrpMap?.get(tok);
+      const opAge = Number(aers?.opAge ?? snap?.oa ?? aers?.currentAge ?? snap?.ca) || 0;
+      const due =
+        Number(aers?.currentMonthDue || aers?.dueBudgetMonth || snap?.du || mrp?.dueBudgetMonth) || 0;
+      const coll =
+        Number(aers?.totalCollection ?? snap?.co ?? mrp?.totalCollection) || 0;
 
       itemsToAdd.push({
         contractNo: aers?.contractNo ?? tok,
@@ -247,10 +328,21 @@ export function StaffFollowUpMonitorPanel({
         monthKey: selectedMonth,
         assignedAt: today,
         assignedOpAge: opAge,
-        assignedDebtor: Number(aers?.closingDebtor) || 0,
-        assignedNpl: Number(aers?.npl) || 0,
+        assignedOpDebtor: Number(aers?.opBalDebtor ?? snap?.od ?? mrp?.opBalDebtor) || 0,
+        assignedDebtor: Number(aers?.closingDebtor ?? snap?.cd ?? mrp?.closingDebtor) || 0,
+        assignedOpNpl: Number(aers?.opNpl ?? snap?.on) || 0,
+        assignedNpl: Number(aers?.npl ?? snap?.np) || 0,
         assignedDue: due,
         assignedCollection: coll,
+        assignedCusName: (aers?.cusName || snap?.c || mrp?.cusName || '').trim() || undefined,
+        assignedCurrentAge: Number(aers?.currentAge ?? snap?.ca) || 0,
+        assignedActualDpd: Number(aers?.actualDpd ?? snap?.dp) || 0,
+        assignedLastPayDate:
+          normalizeDateToIso(aers?.lastPayDate || snap?.lp || mrp?.lastPayDate || '') ||
+          undefined,
+        assignedLastPaidAmount: Number(aers?.lastPaidAmount ?? snap?.la) || 0,
+        assignedAssignEfforts: Number(aers?.assignOfficerEfforts ?? snap?.ae) || 0,
+        assignedTotalEfforts: Number(aers?.totalEfforts ?? snap?.te) || 0,
         note: assignNote.trim() || undefined,
       });
     });
@@ -267,22 +359,40 @@ export function StaffFollowUpMonitorPanel({
     return monthAssignments.map((assignment) => {
       const key = normalizeContractNo(assignment.contractNo);
       const aers = aersByNo.get(key);
+      const snap = compactLookup?.[key];
+      const mrp = mrpMap?.get(key);
 
       const currentMonthDue =
-        Number(aers?.currentMonthDue || aers?.dueBudgetMonth || assignment.assignedDue) || 0;
-      const totalCollection = Number(aers?.totalCollection ?? 0) || 0;
-      const lastPaidAmount = Number(aers?.lastPaidAmount ?? 0) || 0;
-      const lastPayDate = aers?.lastPayDate || '';
-      const hasRecentPayDate = Boolean(
-        lastPayDate &&
-        (lastPayDate.includes('Nov') ||
-         lastPayDate.startsWith('2026-11') ||
-         lastPayDate.includes('2026') ||
-         lastPayDate.includes('Oct') ||
-         lastPayDate.startsWith('2026-10')),
-      );
+        Number(
+          aers?.currentMonthDue ||
+            aers?.dueBudgetMonth ||
+            snap?.du ||
+            mrp?.dueBudgetMonth ||
+            assignment.assignedDue,
+        ) || 0;
+      const totalCollection =
+        Number(
+          aers?.totalCollection ??
+            snap?.co ??
+            mrp?.totalCollection ??
+            assignment.assignedCollection ??
+            0,
+        ) || 0;
+      const lastPaidAmount =
+        Number(aers?.lastPaidAmount ?? snap?.la ?? assignment.assignedLastPaidAmount ?? 0) ||
+        0;
+      const rawLastPayDate =
+        aers?.lastPayDate || snap?.lp || mrp?.lastPayDate || assignment.assignedLastPayDate || '';
+      const lastPayDate = normalizeDateToIso(rawLastPayDate) || rawLastPayDate;
 
-      const isPaid = totalCollection > 0 || lastPaidAmount > 0 || hasRecentPayDate;
+      const isPaid = isContractPaidInMonth({
+        lastPayDate,
+        totalCollection,
+        lastPaidAmount,
+        selectedMonth,
+        activeReportMonth,
+        mrp,
+      });
       const pendingDue = Math.max(0, currentMonthDue - totalCollection);
       const collectionPct =
         currentMonthDue > 0
@@ -291,8 +401,11 @@ export function StaffFollowUpMonitorPanel({
             ? 100
             : 0;
 
-      const opAge = Number(aers?.opAge ?? assignment.assignedOpAge) || 0;
-      const closingAge = Number(aers?.currentAge ?? assignment.assignedOpAge) || 0;
+      const opAge = Number(aers?.opAge ?? snap?.oa ?? assignment.assignedOpAge) || 0;
+      const closingAge =
+        Number(
+          aers?.currentAge ?? snap?.ca ?? assignment.assignedCurrentAge ?? assignment.assignedOpAge,
+        ) || 0;
       const ageVariance = Number((closingAge - opAge).toFixed(2));
 
       let trend: 'reducing' | 'steady' | 'worsening' = 'steady';
@@ -302,18 +415,39 @@ export function StaffFollowUpMonitorPanel({
         trend = 'worsening';
       }
 
-      const assignEfforts = Number(aers?.assignOfficerEfforts ?? 0) || 0;
-      const totalEfforts = Number(aers?.totalEfforts ?? 0) || 0;
+      const opDebtor =
+        Number(
+          aers?.opBalDebtor ??
+            snap?.od ??
+            mrp?.opBalDebtor ??
+            assignment.assignedOpDebtor ??
+            assignment.assignedDebtor,
+        ) || 0;
+      const closingDebtor =
+        Number(aers?.closingDebtor ?? snap?.cd ?? mrp?.closingDebtor ?? assignment.assignedDebtor) ||
+        0;
+      const debtorReduction = opDebtor - closingDebtor;
+
+      const assignEfforts =
+        Number(aers?.assignOfficerEfforts ?? snap?.ae ?? assignment.assignedAssignEfforts ?? 0) ||
+        0;
+      const totalEfforts =
+        Number(aers?.totalEfforts ?? snap?.te ?? assignment.assignedTotalEfforts ?? 0) || 0;
       const effortPct = Math.min(100, Math.round((assignEfforts / 3) * 100));
 
-      const nplReason = aers?.nplReason || '';
-      const worstCaseProduct = aers?.worstCaseProduct || '';
+      const nplReason = aers?.nplReason || snap?.nr || '';
+      const worstCaseProduct = aers?.worstCaseProduct || snap?.wp || '';
 
       return {
         assignment,
-        matchedInAers: Boolean(aers),
-        cusName: aers?.cusName || 'Not in latest AERS',
-        vehicleNo: aers?.currentStock || '',
+        matchedInAers: Boolean(aers || snap || mrp),
+        cusName:
+          aers?.cusName ||
+          snap?.c ||
+          mrp?.cusName ||
+          assignment.assignedCusName ||
+          'Not in latest AERS',
+        vehicleNo: aers?.currentStock || snap?.st || '',
         nextDueDate: aers?.nextDueDate || '',
         lastPayDate,
         lastPaidAmount,
@@ -326,9 +460,11 @@ export function StaffFollowUpMonitorPanel({
         closingAge,
         ageVariance,
         trend,
-        actualDpd: Number(aers?.actualDpd ?? 0) || 0,
-        closingDebtor: Number(aers?.closingDebtor ?? assignment.assignedDebtor) || 0,
-        closingNpl: Number(aers?.npl ?? assignment.assignedNpl) || 0,
+        actualDpd: Number(aers?.actualDpd ?? snap?.dp ?? assignment.assignedActualDpd ?? 0) || 0,
+        opDebtor,
+        closingDebtor,
+        debtorReduction,
+        closingNpl: Number(aers?.npl ?? snap?.np ?? assignment.assignedNpl) || 0,
         assignEfforts,
         totalEfforts,
         effortPct,
@@ -337,7 +473,7 @@ export function StaffFollowUpMonitorPanel({
         worstCaseProduct,
       };
     });
-  }, [monthAssignments, aersByNo]);
+  }, [monthAssignments, aersByNo, compactLookup, mrpMap, selectedMonth, activeReportMonth]);
 
   const staffStatsList = useMemo<StaffMemberStats[]>(() => {
     return STAFF_FOLLOWUP_NAMES.map((staffName) => {
@@ -359,6 +495,14 @@ export function StaffFollowUpMonitorPanel({
           : paidCount > 0
             ? 100
             : 0;
+
+      const totalOpDebtor = items.reduce((s, i) => s + i.opDebtor, 0);
+      const totalClosingDebtor = items.reduce((s, i) => s + i.closingDebtor, 0);
+      const debtorReduction = totalOpDebtor - totalClosingDebtor;
+      const debtorReductionPct =
+        totalOpDebtor > 0
+          ? Math.round((debtorReduction / totalOpDebtor) * 1000) / 10
+          : 0;
 
       const avgOpAge =
         assignedCount > 0
@@ -387,6 +531,17 @@ export function StaffFollowUpMonitorPanel({
         }
       }
 
+      const paidRatioXp = Math.round(paymentHitPct * 12) + paidCount * 25;
+      const collXp = Math.round(Math.min(150, collectionPct) * 14);
+      const debtorXp =
+        Math.max(0, Math.round((debtorReduction / 100_000) * 35)) +
+        (debtorReductionPct > 0 ? Math.round(debtorReductionPct * 8) : 0);
+      const effortAgeXp =
+        reducingCount * 60 + Math.min(1200, assignEfforts * 12);
+      const xp = assignedCount > 0 ? paidRatioXp + collXp + debtorXp + effortAgeXp : 0;
+      const level = Math.max(1, Math.floor(xp / 350) + 1);
+      const tier = getStaffXpTier(xp);
+
       return {
         staffName,
         assignedCount,
@@ -397,6 +552,10 @@ export function StaffFollowUpMonitorPanel({
         totalCollection,
         totalPendingDue,
         collectionPct,
+        totalOpDebtor,
+        totalClosingDebtor,
+        debtorReduction,
+        debtorReductionPct,
         avgOpAge,
         avgClosingAge,
         avgAgeVariance,
@@ -406,9 +565,23 @@ export function StaffFollowUpMonitorPanel({
         assignEfforts,
         zeroEffortCount,
         overallTrend,
+        xp,
+        level,
+        tier,
       };
     });
   }, [evaluatedContracts]);
+
+  const assignXpLeaderboard = useMemo(
+    () =>
+      [...staffStatsList].sort(
+        (a, b) =>
+          b.xp - a.xp ||
+          b.paymentHitPct - a.paymentHitPct ||
+          b.debtorReduction - a.debtorReduction,
+      ),
+    [staffStatsList],
+  );
 
   const activeStaffChartData = useMemo(() => {
     return staffStatsList
@@ -432,6 +605,13 @@ export function StaffFollowUpMonitorPanel({
     const totalDue = base.reduce((s, i) => s + i.currentMonthDue, 0);
     const totalCollection = base.reduce((s, i) => s + i.totalCollection, 0);
     const totalPendingDue = base.reduce((s, i) => s + i.pendingDue, 0);
+    const totalOpDebtor = base.reduce((s, i) => s + i.opDebtor, 0);
+    const totalClosingDebtor = base.reduce((s, i) => s + i.closingDebtor, 0);
+    const debtorReduction = totalOpDebtor - totalClosingDebtor;
+    const debtorReductionPct =
+      totalOpDebtor > 0
+        ? Math.round((debtorReduction / totalOpDebtor) * 1000) / 10
+        : 0;
     const collectionPct =
       totalDue > 0 ? Math.round((totalCollection / totalDue) * 100) : paid > 0 ? 100 : 0;
     const avgOpAge =
@@ -466,6 +646,10 @@ export function StaffFollowUpMonitorPanel({
       totalDue,
       totalCollection,
       totalPendingDue,
+      totalOpDebtor,
+      totalClosingDebtor,
+      debtorReduction,
+      debtorReductionPct,
       collectionPct,
       avgOpAge,
       avgClosingAge,
@@ -1262,13 +1446,26 @@ export function StaffFollowUpMonitorPanel({
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Pending Due Balance
+            Op → Closing Debtor Reduction
           </div>
-          <div className="mt-2 text-xl font-bold font-mono text-amber-700 dark:text-amber-400">
-            {formatCompactRs(kpiTotals.totalPendingDue)}
+          <div className="mt-2 flex items-baseline gap-2">
+            <span
+              className={`text-xl font-bold font-mono ${
+                kpiTotals.debtorReduction >= 0
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {kpiTotals.debtorReduction >= 0 ? '−' : '+'}
+              {formatCompactRs(Math.abs(kpiTotals.debtorReduction))}
+            </span>
+            <span className="text-xs font-mono font-semibold text-slate-600 dark:text-slate-300">
+              ({kpiTotals.debtorReductionPct >= 0 ? '+' : ''}
+              {kpiTotals.debtorReductionPct.toFixed(1)}%)
+            </span>
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-            {kpiTotals.pending} unpaid contracts pending
+          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+            {formatCompactRs(kpiTotals.totalOpDebtor)} → {formatCompactRs(kpiTotals.totalClosingDebtor)} · Pending Due {formatCompactRs(kpiTotals.totalPendingDue)}
           </div>
         </div>
 
@@ -1485,7 +1682,7 @@ export function StaffFollowUpMonitorPanel({
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2 text-[11px]">
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-3 gap-1.5 text-[11px]">
                       <div>
                         <span className="text-slate-500 dark:text-slate-400 block text-[10px]">
                           Due Coll.
@@ -1494,9 +1691,24 @@ export function StaffFollowUpMonitorPanel({
                           {staff.collectionPct}%
                         </span>
                       </div>
+                      <div className="text-center">
+                        <span className="text-slate-500 dark:text-slate-400 block text-[10px]">
+                          Debtor Red.
+                        </span>
+                        <span
+                          className={`font-mono font-semibold ${
+                            staff.debtorReduction >= 0
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {staff.debtorReduction >= 0 ? '−' : '+'}
+                          {formatCompactRs(Math.abs(staff.debtorReduction))}
+                        </span>
+                      </div>
                       <div className="text-right">
                         <span className="text-slate-500 dark:text-slate-400 block text-[10px]">
-                          Efforts
+                          XP / Eff
                         </span>
                         <span
                           className={`font-mono font-semibold ${
@@ -1505,7 +1717,7 @@ export function StaffFollowUpMonitorPanel({
                               : 'text-blue-600 dark:text-blue-400'
                           }`}
                         >
-                          {staff.assignEfforts} ({staff.zeroEffortCount} 0-eff)
+                          {staff.xp.toLocaleString()} XP
                         </span>
                       </div>
                     </div>
@@ -1520,6 +1732,147 @@ export function StaffFollowUpMonitorPanel({
           })}
         </div>
       </div>
+
+      {/* Assign User XP & Leaderboard Section */}
+      <section
+        aria-label="Assign User XP Leaderboard"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs"
+      >
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-zinc-900 via-zinc-900 to-red-950 text-white flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Trophy className="w-5 h-5 text-amber-300 shrink-0" />
+            <div>
+              <h3 className="text-sm font-bold tracking-tight">
+                Assign User XP Leaderboard ({formatMonthLabel(selectedMonth)})
+              </h3>
+              <p className="text-[11px] text-zinc-300">
+                Ranked strictly by assigned contracts Paid Hit Ratio, Due Collection %, Opening → Closing Debtor Reduction, and Follow-Up Efforts.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-zinc-200">
+            <span className="px-2 py-0.5 rounded bg-white/10">Paid % ×12</span>
+            <span className="px-2 py-0.5 rounded bg-white/10">Coll % ×14</span>
+            <span className="px-2 py-0.5 rounded bg-white/10">Debtor Red. XP</span>
+            <span className="px-2 py-0.5 rounded bg-white/10">Efforts +12</span>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <tr>
+                <th className="py-2.5 px-4">Rank</th>
+                <th className="py-2.5 px-3">Assign User &amp; Tier</th>
+                <th className="py-2.5 px-3 text-right">Contracts</th>
+                <th className="py-2.5 px-3 text-right">Paid Hit %</th>
+                <th className="py-2.5 px-3 text-right">Collection %</th>
+                <th className="py-2.5 px-3 text-right">Op → Close Debtor Reduction</th>
+                <th className="py-2.5 px-3 text-right">Efforts</th>
+                <th className="py-2.5 px-4 text-right">Total XP</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+              {assignXpLeaderboard.map((staff, idx) => {
+                const rank = idx + 1;
+                return (
+                  <tr
+                    key={`lb_${staff.staffName}`}
+                    onClick={() => {
+                      setModalStaff(staff.staffName);
+                      setModalFilter('all');
+                      setModalSearch('');
+                      setModalPage(1);
+                      setConfirmClearModal(false);
+                    }}
+                    className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer transition-colors"
+                  >
+                    <td className="py-2.5 px-4 font-mono font-bold">
+                      {rank === 1 ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500 text-white text-[11px]">
+                          <Crown className="w-3 h-3" />
+                          #1
+                        </span>
+                      ) : rank === 2 ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-700 text-white text-[11px]">
+                          <Medal className="w-3 h-3" />
+                          #2
+                        </span>
+                      ) : rank === 3 ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-700 text-white text-[11px]">
+                          <Award className="w-3 h-3" />
+                          #3
+                        </span>
+                      ) : (
+                        <span className="text-slate-500 pl-1">#{rank}</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-2.5">
+                        <UserAvatar name={staff.staffName} sizeClass="w-8 h-8 text-[10px]" />
+                        <div>
+                          <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                            {staff.staffName}
+                            <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                              LV {staff.level}
+                            </span>
+                          </div>
+                          <span
+                            className={`inline-block mt-0.5 px-1.5 py-0.2 text-[10px] font-semibold rounded border ${staff.tier.badgeClass}`}
+                          >
+                            {staff.tier.name}
+                          </span>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-800 dark:text-slate-200">
+                      {staff.assignedCount}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono">
+                      <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                        {staff.paymentHitPct}%
+                      </span>
+                      <div className="text-[10px] text-slate-500">
+                        {staff.paidCount}/{staff.assignedCount} Paid
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {staff.collectionPct}%
+                      </span>
+                      <div className="text-[10px] text-slate-500">
+                        {formatCompactRs(staff.totalCollection)}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono">
+                      <span
+                        className={`font-bold ${
+                          staff.debtorReduction >= 0
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {staff.debtorReduction >= 0 ? '−' : '+'}
+                        {formatCompactRs(Math.abs(staff.debtorReduction))}
+                      </span>
+                      <div className="text-[10px] text-slate-500">
+                        {staff.debtorReductionPct >= 0 ? '+' : ''}
+                        {staff.debtorReductionPct.toFixed(1)}%
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-slate-700 dark:text-slate-300">
+                      {staff.assignEfforts}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-mono font-extrabold text-sm text-red-700 dark:text-red-400">
+                      {staff.xp.toLocaleString()} XP
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
         </>
       )}
 
@@ -1683,7 +2036,7 @@ export function StaffFollowUpMonitorPanel({
                             totalCollection={item.totalCollection}
                             compact={true}
                           />
-                          <div className="mt-1 text-[10px] font-mono">
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-mono">
                             {item.isPaid ? (
                               <span className="inline-flex items-center gap-0.5 text-emerald-700 dark:text-emerald-400 font-semibold">
                                 <CheckCircle2 className="w-3 h-3" />
@@ -1693,6 +2046,11 @@ export function StaffFollowUpMonitorPanel({
                               <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-400 font-semibold">
                                 <Clock className="w-3 h-3" />
                                 Pending {formatCompactRs(item.pendingDue)}
+                              </span>
+                            )}
+                            {item.lastPayDate && (
+                              <span className="text-slate-500 dark:text-slate-400">
+                                · Last Pay: {item.lastPayDate}
                               </span>
                             )}
                           </div>
@@ -1711,6 +2069,18 @@ export function StaffFollowUpMonitorPanel({
                           <div className="text-[11px] text-slate-700 dark:text-slate-300">
                             {formatCurrencyRs(item.closingDebtor)}
                           </div>
+                          {item.opDebtor > 0 && (
+                            <div
+                              className={`text-[10px] font-semibold ${
+                                item.debtorReduction >= 0
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              Op {formatCompactRs(item.opDebtor)} → {item.debtorReduction >= 0 ? '−' : '+'}
+                              {formatCompactRs(Math.abs(item.debtorReduction))}
+                            </div>
+                          )}
                           <div className="text-[10px] text-slate-500">
                             Age: {item.opAge.toFixed(2)} → {item.closingAge.toFixed(2)}
                           </div>

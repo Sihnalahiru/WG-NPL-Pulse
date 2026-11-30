@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'crypto';
+import fs from 'fs';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -7,6 +8,12 @@ import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const IMAGES_DIR = path.resolve(__dirname, 'images');
+const PUBLIC_DATA_DIR = path.resolve(__dirname, 'public', 'data');
+const LIVE_DATA_FILE_PATH = path.resolve(PUBLIC_DATA_DIR, 'live-pulse-data.json');
+const GITHUB_OWNER = 'Sihnalahiru';
+const GITHUB_REPO = 'WG-NPL-Pulse';
+const GITHUB_LIVE_DATA_PATH = 'public/data/live-pulse-data.json';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -100,9 +107,79 @@ function verifyAdminToken(authHeader?: string): boolean {
   }
 }
 
+async function pushLivePayloadToGithub(
+  payload: Record<string, unknown>,
+  token: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const apiUrl = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${GITHUB_LIVE_DATA_PATH}`;
+  const jsonString = JSON.stringify(payload);
+  const contentBase64 = Buffer.from(jsonString, 'utf8').toString('base64');
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let sha: string | undefined;
+    try {
+      const getRes = await fetch(`${apiUrl}?t=${Date.now()}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+        },
+        cache: 'no-store',
+      });
+      if (getRes.ok) {
+        const existing = (await getRes.json()) as { sha?: string };
+        sha = existing.sha;
+      }
+    } catch {
+      // Proceed cleanly
+    }
+
+    const putRes = await fetch(apiUrl, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        message: `Live Pulse & Assign User Sync (${String(payload.updatedAt || new Date().toISOString())})`,
+        content: contentBase64,
+        ...(sha ? { sha } : {}),
+      }),
+    });
+
+    if (putRes.ok) {
+      return { ok: true };
+    }
+    if (putRes.status === 409 && attempt < 2) {
+      continue;
+    }
+    const errText = await putRes.text().catch(() => '');
+    return {
+      ok: false,
+      error: `GitHub Sync failed (${putRes.status}): ${errText.slice(0, 140)}`,
+    };
+  }
+  return { ok: false, error: 'GitHub Sync failed after SHA retries.' };
+}
+
+function maskGithubToken(token: string): string {
+  const clean = token.trim();
+  if (!clean) return '';
+  if (clean.length <= 10) return '••••••••';
+  return `${clean.slice(0, 6)}••••••••${clean.slice(-4)}`;
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '25mb' }));
+
+  // Serve user profile images in both dev and prod before Vite/SPA catch-all
+  app.use('/images', express.static(IMAGES_DIR));
+
+  // Permanent in-memory lock when admin sets token via runtime setup (never written to disk)
+  let lockedSessionGithubToken = '';
+  const getEffectiveServerGithubToken = (): string =>
+    (process.env.GITHUB_TOKEN || '').trim() || lockedSessionGithubToken;
 
   // Simple in-memory rate tracker for admin login attempts per IP
   const loginAttempts = new Map<string, { count: number; resetAt: number }>();
@@ -155,6 +232,144 @@ async function startServer() {
       return;
     }
     res.json({ authorized: true, authorizedAt: new Date().toISOString() });
+  });
+
+  app.get('/api/admin/github-status', (_req, res) => {
+    const envTok = (process.env.GITHUB_TOKEN || '').trim();
+    const effective = envTok || lockedSessionGithubToken;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      configured: Boolean(effective),
+      locked: Boolean(effective),
+      source: envTok ? 'env' : lockedSessionGithubToken ? 'session' : 'none',
+      masked: maskGithubToken(effective),
+    });
+  });
+
+  app.post('/api/admin/github-token', (req, res) => {
+    if (!verifyAdminToken(req.headers.authorization)) {
+      res.status(403).json({
+        error: 'Admin login is required to lock the GitHub Live Sync token.',
+      });
+      return;
+    }
+    const existing = getEffectiveServerGithubToken();
+    if (existing) {
+      res.status(409).json({
+        locked: true,
+        source: (process.env.GITHUB_TOKEN || '').trim() ? 'env' : 'session',
+        masked: maskGithubToken(existing),
+        error: 'GitHub token is already permanently locked and cannot be re-entered.',
+      });
+      return;
+    }
+    const body = (req.body ?? {}) as { token?: unknown };
+    const candidate = typeof body.token === 'string' ? body.token.trim() : '';
+    if (!candidate || candidate.length < 20) {
+      res.status(400).json({
+        error: 'Please provide a valid GitHub Personal Access Token.',
+      });
+      return;
+    }
+    lockedSessionGithubToken = candidate;
+    res.json({
+      locked: true,
+      source: 'session',
+      masked: maskGithubToken(candidate),
+    });
+  });
+
+  app.get('/api/live-data', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!LIVE_DATA_FILE_PATH.startsWith(PUBLIC_DATA_DIR + path.sep)) {
+      res.status(500).json({ error: 'Invalid server data path configuration.' });
+      return;
+    }
+    try {
+      const raw = await fs.promises.readFile(LIVE_DATA_FILE_PATH, 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      res.json(parsed);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'ENOENT') {
+        res.json({ empty: true });
+        return;
+      }
+      res.status(500).json({ error: 'Failed to read saved live data.' });
+    }
+  });
+
+  app.post('/api/live-data', async (req, res) => {
+    if (!verifyAdminToken(req.headers.authorization)) {
+      res.status(403).json({
+        error: 'Admin authentication is required to persist data on the server.',
+      });
+      return;
+    }
+    if (!LIVE_DATA_FILE_PATH.startsWith(PUBLIC_DATA_DIR + path.sep)) {
+      res.status(500).json({ error: 'Invalid server data path configuration.' });
+      return;
+    }
+    const body = req.body as Record<string, unknown> | null;
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      Array.isArray(body) ||
+      !Array.isArray(body.aersRecords)
+    ) {
+      res.status(400).json({
+        error: 'Invalid live data payload: aersRecords array is required.',
+      });
+      return;
+    }
+
+    const updatedAt =
+      typeof body.updatedAt === 'string' && body.updatedAt
+        ? body.updatedAt
+        : new Date().toISOString();
+    const payloadToSave: Record<string, unknown> = {
+      ...body,
+      updatedAt,
+    };
+
+    try {
+      await fs.promises.mkdir(PUBLIC_DATA_DIR, { recursive: true });
+      const tmpPath = path.resolve(
+        PUBLIC_DATA_DIR,
+        `live-pulse-data.${Date.now()}.tmp`,
+      );
+      if (!tmpPath.startsWith(PUBLIC_DATA_DIR + path.sep)) {
+        res.status(500).json({ error: 'Invalid temporary file path.' });
+        return;
+      }
+      await fs.promises.writeFile(
+        tmpPath,
+        JSON.stringify(payloadToSave),
+        'utf8',
+      );
+      await fs.promises.rename(tmpPath, LIVE_DATA_FILE_PATH);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Disk write failed.';
+      res.status(500).json({ error: `Failed to save live data on server: ${msg}` });
+      return;
+    }
+
+    let syncedToGithub = false;
+    let githubError: string | undefined;
+    const serverGhToken = getEffectiveServerGithubToken();
+    if (serverGhToken) {
+      const ghRes = await pushLivePayloadToGithub(payloadToSave, serverGhToken);
+      syncedToGithub = ghRes.ok;
+      githubError = ghRes.error;
+    }
+
+    res.json({
+      ok: true,
+      savedToServer: true,
+      syncedToGithub,
+      updatedAt,
+      ...(githubError ? { githubError } : {}),
+    });
   });
 
   app.post('/api/ai/analyze', async (req, res) => {

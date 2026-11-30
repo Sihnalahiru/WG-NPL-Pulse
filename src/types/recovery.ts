@@ -72,6 +72,30 @@ export interface AersRecord {
   assignOfficerEfforts: number;
 }
 
+export interface CompactContractSnapshot {
+  c: string;   // cusName
+  oa: number;  // opAge
+  ca: number;  // currentAge
+  od: number;  // opBalDebtor
+  cd: number;  // closingDebtor
+  du: number;  // currentMonthDue || dueBudgetMonth
+  co: number;  // totalCollection
+  lp: string;  // lastPayDate (canonical YYYY-MM-DD when parseable)
+  la: number;  // lastPaidAmount
+  dp: number;  // actualDpd
+  np: number;  // npl
+  on?: number; // opNpl
+  ae: number;  // assignOfficerEfforts
+  te: number;  // totalEfforts
+  nr?: string; // nplReason
+  wp?: string; // worstCaseProduct
+  st?: string; // currentStock (vehicleNo)
+  or?: string; // resolved officer name
+  ro?: string; // recoveryOfficer
+  mo?: string; // marketingOfficer
+  ot?: string; // officeType ('RO' | 'MO' | ...)
+}
+
 export interface AgeGroupEffortRow {
   key: 'below_1' | 'age_1_2' | 'age_2_3' | 'age_3_6' | 'age_6_plus';
   label: string;
@@ -263,6 +287,18 @@ export interface MrpEnrichment {
   borderNpl?: boolean;
   borderNplLabel?: string;
   paymentPattern: MrpPaymentMonth[];
+  cusName?: string;
+  lastPayDate?: string;
+  lastPaidAmount?: number;
+  currentAge?: number;
+  opAge?: number;
+  opBalDebtor?: number;
+  closingDebtor?: number;
+  dueBudgetMonth?: number;
+  totalCollection?: number;
+  actualDpd?: number;
+  opNpl?: number;
+  npl?: number;
 }
 
 export interface Sheet2WatchlistRow {
@@ -342,6 +378,9 @@ export interface StaffDailySnapshotEntry {
   totalDue: number;
   totalCollection: number;
   collectionPct: number;
+  openingDebtor?: number;
+  closingDebtor?: number;
+  debtorReduction?: number;
   avgOpAge: number;
   avgClosingAge: number;
   reducingCount: number;
@@ -629,9 +668,18 @@ export interface StaffAssignedContract {
   assignedAt: string;
   assignedOpAge: number;
   assignedDebtor: number;
+  assignedOpDebtor?: number;
   assignedNpl: number;
+  assignedOpNpl?: number;
   assignedDue: number;
   assignedCollection: number;
+  assignedCusName?: string;
+  assignedCurrentAge?: number;
+  assignedActualDpd?: number;
+  assignedLastPayDate?: string;
+  assignedLastPaidAmount?: number;
+  assignedAssignEfforts?: number;
+  assignedTotalEfforts?: number;
   note?: string;
 }
 
@@ -673,6 +721,7 @@ export interface BackupPayload {
   monthlySnapshots: MonthlySnapshot[];
   aersMeta: AersMetadata | null;
   aersMasterList: AersRecord[];
+  compactLookup?: Record<string, CompactContractSnapshot>;
   openingBaseline?: OpeningOfficerBaseline | null;
   staffAssignments?: StaffAssignedContract[];
   uploadHistory?: FileUploadHistoryEntry[];

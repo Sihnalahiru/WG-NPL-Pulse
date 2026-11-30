@@ -19,6 +19,7 @@ import {
   formatCompactRs,
   formatCurrencyRs,
   getBranchPortfolioTotals,
+  getNormalizedOfficerRole,
   getOfficerByOfficeType,
   normalizeContractNo,
 } from '../utils/recoveryEngine';
@@ -32,8 +33,9 @@ interface BelowOneRatioPanelProps {
 }
 
 interface OfficerRatioSummary {
+  key: string;
   officer: string;
-  role: string;
+  role: 'RO' | 'MO' | 'OTHER';
   totalCount: number;
   belowOneCount: number;
   ratio90Pct: number;
@@ -48,15 +50,56 @@ export function BelowOneRatioPanel({
   aersMeta,
   mrpMap,
 }: BelowOneRatioPanelProps) {
-  const [selectedOfficer, setSelectedOfficer] = useState<string>('ALL');
+  const [roleFilter, setRoleFilter] = useState<'ALL' | 'RO' | 'MO'>('ALL');
+  const [selectedOfficerKey, setSelectedOfficerKey] = useState<string>('ALL');
   const [ageBand, setAgeBand] = useState<'all' | 'ultra' | 'near'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(25);
 
   const bm = aersMeta?.bmBranchSnapshot;
 
-  // Compute branch-wide 90 Ratio (Below 1 / Total Contracts * 100)
+  // Compute branch-wide 90 Ratio (Below 1 / Total Contracts * 100), respecting RO/MO filter
   const branchRatio = useMemo(() => {
+    if (roleFilter !== 'ALL') {
+      const bmRows =
+        roleFilter === 'RO' ? bm?.roPerformance ?? [] : bm?.moPerformance ?? [];
+      if (bmRows.length > 0) {
+        const totalContracts = bmRows.reduce((s, r) => s + (r.totalCount || 0), 0);
+        const belowOneCount = bmRows.reduce((s, r) => s + (r.belowOneCount || 0), 0);
+        const ratio90Pct =
+          totalContracts > 0 ? Math.round((belowOneCount / totalContracts) * 1000) / 10 : 0;
+        const targetCount = Math.ceil(totalContracts * 0.9);
+        const contractsNeeded = Math.max(0, targetCount - belowOneCount);
+        const gapPct = Math.max(0, Math.round((90 - ratio90Pct) * 10) / 10);
+        return {
+          totalContracts,
+          belowOneCount,
+          ratio90Pct,
+          targetCount,
+          contractsNeeded,
+          gapPct,
+        };
+      }
+      const roleRecs = aersRecords.filter(
+        (r) => getNormalizedOfficerRole(r.officeType) === roleFilter,
+      );
+      const totalContracts = roleRecs.length;
+      const belowOneCount = roleRecs.filter((r) => (r.currentAge || 0) <= 1.0).length;
+      const ratio90Pct =
+        totalContracts > 0 ? Math.round((belowOneCount / totalContracts) * 1000) / 10 : 0;
+      const targetCount = Math.ceil(totalContracts * 0.9);
+      const contractsNeeded = Math.max(0, targetCount - belowOneCount);
+      const gapPct = Math.max(0, Math.round((90 - ratio90Pct) * 10) / 10);
+      return {
+        totalContracts,
+        belowOneCount,
+        ratio90Pct,
+        targetCount,
+        contractsNeeded,
+        gapPct,
+      };
+    }
+
     const portfolio = getBranchPortfolioTotals(aersMeta, aersRecords, 'ALL');
     const totalContracts = portfolio.totalContracts;
     const belowOneCount = portfolio.belowOneCount;
@@ -73,7 +116,7 @@ export function BelowOneRatioPanel({
       contractsNeeded,
       gapPct,
     };
-  }, [aersMeta, aersRecords]);
+  }, [aersMeta, aersRecords, bm, roleFilter]);
 
   // All 1.01 - 1.99 quick-win contracts (prefer full workbook snapshot if present, else live AERS)
   const quickWins = useMemo<BelowOneQuickWinItem[]>(() => {
@@ -109,21 +152,26 @@ export function BelowOneRatioPanel({
       .sort((a, b) => a.currentAge - b.currentAge || a.closingDebtor - b.closingDebtor);
   }, [bm, aersRecords]);
 
-  // Per-officer 90 Ratio cards (from full BM branch snapshot when available, merged with quick-win counts)
+  // Per-officer 90 Ratio cards (strictly keyed by role::officer so RO and MO never mix)
   const officerSummaries = useMemo<OfficerRatioSummary[]>(() => {
-    const quickByOfficer = new Map<string, { ultra: number; near: number; total: number }>();
+    const quickByOfficerKey = new Map<string, { ultra: number; near: number; total: number }>();
     for (const q of quickWins) {
-      const curr = quickByOfficer.get(q.officer) ?? { ultra: 0, near: 0, total: 0 };
+      const qRole = getNormalizedOfficerRole(q.officeType);
+      const qKey = `${qRole}::${q.officer}`;
+      const curr = quickByOfficerKey.get(qKey) ?? { ultra: 0, near: 0, total: 0 };
       curr.total += 1;
       if (q.currentAge <= 1.35) curr.ultra += 1;
       else curr.near += 1;
-      quickByOfficer.set(q.officer, curr);
+      quickByOfficerKey.set(qKey, curr);
     }
 
     if (bm && (bm.roPerformance.length > 0 || bm.moPerformance.length > 0)) {
       const combined = [...bm.roPerformance, ...bm.moPerformance];
       return combined
         .map((row) => {
+          const normRole: 'RO' | 'MO' =
+            getNormalizedOfficerRole(row.role) === 'MO' ? 'MO' : 'RO';
+          const key = `${normRole}::${row.officer}`;
           const totalCount = row.totalCount || 0;
           const belowOneCount = row.belowOneCount || 0;
           const ratio90Pct =
@@ -132,10 +180,11 @@ export function BelowOneRatioPanel({
             0,
             Math.ceil(totalCount * 0.9) - belowOneCount,
           );
-          const q = quickByOfficer.get(row.officer) ?? { ultra: 0, near: 0, total: 0 };
+          const q = quickByOfficerKey.get(key) ?? { ultra: 0, near: 0, total: 0 };
           return {
+            key,
             officer: row.officer,
-            role: row.role,
+            role: normRole,
             totalCount,
             belowOneCount,
             ratio90Pct,
@@ -149,22 +198,25 @@ export function BelowOneRatioPanel({
     }
 
     // Fallback from aersRecords
-    const map = new Map<string, { role: string; total: number; below1: number }>();
+    const map = new Map<string, { officer: string; role: 'RO' | 'MO' | 'OTHER'; total: number; below1: number }>();
     for (const r of aersRecords) {
       const off = getOfficerByOfficeType(r);
-      const curr = map.get(off) ?? { role: r.officeType || 'RO', total: 0, below1: 0 };
+      const normRole = getNormalizedOfficerRole(r.officeType);
+      const key = `${normRole}::${off}`;
+      const curr = map.get(key) ?? { officer: off, role: normRole, total: 0, below1: 0 };
       curr.total += 1;
       if ((r.currentAge || 0) <= 1.0) curr.below1 += 1;
-      map.set(off, curr);
+      map.set(key, curr);
     }
     return Array.from(map.entries())
-      .map(([officer, s]) => {
+      .map(([key, s]) => {
         const ratio90Pct =
           s.total > 0 ? Math.round((s.below1 / s.total) * 1000) / 10 : 0;
         const contractsNeededFor90 = Math.max(0, Math.ceil(s.total * 0.9) - s.below1);
-        const q = quickByOfficer.get(officer) ?? { ultra: 0, near: 0, total: 0 };
+        const q = quickByOfficerKey.get(key) ?? { ultra: 0, near: 0, total: 0 };
         return {
-          officer,
+          key,
+          officer: s.officer,
           role: s.role,
           totalCount: s.total,
           belowOneCount: s.below1,
@@ -178,10 +230,20 @@ export function BelowOneRatioPanel({
       .sort((a, b) => a.ratio90Pct - b.ratio90Pct);
   }, [bm, aersRecords, quickWins]);
 
+  const visibleOfficerSummaries = useMemo(() => {
+    if (roleFilter === 'ALL') return officerSummaries;
+    return officerSummaries.filter((o) => o.role === roleFilter);
+  }, [officerSummaries, roleFilter]);
+
   const filteredQuickWins = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return quickWins.filter((item) => {
-      if (selectedOfficer !== 'ALL' && item.officer !== selectedOfficer) return false;
+      const itemRole = getNormalizedOfficerRole(item.officeType);
+      if (roleFilter !== 'ALL' && itemRole !== roleFilter) return false;
+      if (selectedOfficerKey !== 'ALL') {
+        const itemKey = `${itemRole}::${item.officer}`;
+        if (itemKey !== selectedOfficerKey) return false;
+      }
       if (ageBand === 'ultra' && item.currentAge > 1.35) return false;
       if (ageBand === 'near' && item.currentAge <= 1.35) return false;
       if (q) {
@@ -193,11 +255,11 @@ export function BelowOneRatioPanel({
       }
       return true;
     });
-  }, [quickWins, selectedOfficer, ageBand, searchQuery]);
+  }, [quickWins, roleFilter, selectedOfficerKey, ageBand, searchQuery]);
 
   const activeOfficerObj =
-    selectedOfficer !== 'ALL'
-      ? officerSummaries.find((o) => o.officer === selectedOfficer) ?? null
+    selectedOfficerKey !== 'ALL'
+      ? officerSummaries.find((o) => o.key === selectedOfficerKey) ?? null
       : null;
 
   const displayedQuickWins = filteredQuickWins.slice(0, visibleLimit);
@@ -282,34 +344,56 @@ export function BelowOneRatioPanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
               <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              Officer-Wise 90 Ratio Cards (Click an officer to view their easiest 1.01+ quick-win contracts)
+              Officer-Wise 90 Ratio Cards (Strict RO vs MO split · Click an officer for 1.01+ quick-wins)
             </div>
-            {selectedOfficer !== 'ALL' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedOfficer('ALL');
-                  setVisibleLimit(25);
-                }}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
-              >
-                <X className="w-3.5 h-3.5" />
-                Show All Officers
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                {(['ALL', 'RO', 'MO'] as const).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => {
+                      setRoleFilter(r);
+                      setSelectedOfficerKey('ALL');
+                      setVisibleLimit(25);
+                    }}
+                    className={`px-2 py-0.5 text-[11px] font-bold rounded transition-colors ${
+                      roleFilter === r
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {r === 'ALL' ? 'All Roles' : `${r} Only`}
+                  </button>
+                ))}
+              </div>
+              {selectedOfficerKey !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedOfficerKey('ALL');
+                    setVisibleLimit(25);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Show All Officers
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
-            {officerSummaries.map((o) => {
-              const isSelected = selectedOfficer === o.officer;
+            {visibleOfficerSummaries.map((o) => {
+              const isSelected = selectedOfficerKey === o.key;
               const hit90 = o.ratio90Pct >= 90;
               return (
                 <button
-                  key={`${o.role}_${o.officer}`}
+                  key={o.key}
                   type="button"
                   onClick={() => {
-                    setSelectedOfficer((prev) =>
-                      prev === o.officer ? 'ALL' : o.officer,
+                    setSelectedOfficerKey((prev) =>
+                      prev === o.key ? 'ALL' : o.key,
                     );
                     setVisibleLimit(25);
                   }}
@@ -387,7 +471,7 @@ export function BelowOneRatioPanel({
               <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                 {activeOfficerObj
-                  ? `${activeOfficerObj.officer} — Quick-Win Contracts to Pull ≤ 1.00 (${filteredQuickWins.length})`
+                  ? `${activeOfficerObj.officer} (${activeOfficerObj.role}) — Quick-Win Contracts to Pull ≤ 1.00 (${filteredQuickWins.length})`
                   : `Branch Quick-Win Action Plan — Easiest 1.01+ Contracts First (${filteredQuickWins.length})`}
               </h3>
             </div>

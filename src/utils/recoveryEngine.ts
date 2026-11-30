@@ -9,6 +9,7 @@ import type {
   BelowThreeContractItem,
   BelowThreeOfficerRow,
   BelowThreeSubBucket,
+  CompactContractSnapshot,
   BmAgeBucketDatum,
   BmDashboardBelowThreeExtracted,
   BmOfficerPerformanceRow,
@@ -722,31 +723,200 @@ function parseNumeric(val: unknown): number {
   return 0;
 }
 
-function parseExcelDate(val: unknown): string {
+const MONTH_NAME_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+/**
+ * Normalizes any Excel date (Date instance, Excel serial, D-MMM-YY e.g. "4-Oct-25" / "20-Nov-26",
+ * YYYY-MM-DD, DD/MM/YYYY) into canonical "YYYY-MM-DD" when valid, or trimmed string fallback.
+ */
+export function normalizeDateToIso(val: unknown): string {
   if (val === null || val === undefined || val === '') return '';
-  if (typeof val === 'number') {
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, '0');
+    const d = String(val.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  if (typeof val === 'number' && Number.isFinite(val) && val > 1000) {
     const parsed = XLSX.SSF.parse_date_code(val);
     if (parsed && parsed.y && parsed.m && parsed.d) {
       return `${parsed.y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
     }
   }
   const str = String(val).trim();
-  if (!str || str === '-' || str.toLowerCase() === 'null') return '';
+  if (!str || str === '-' || str.toLowerCase() === 'null' || str.toLowerCase() === 'n/a') {
+    return '';
+  }
+
+  // ISO YYYY-MM-DD or YYYY/MM/DD
   const isoMatch = str.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
   if (isoMatch) {
     return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
   }
-  const dmyMatch = str.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
-  if (dmyMatch) {
-    return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
+
+  // D-MMM-YY or DD-MMM-YYYY (e.g. "4-Oct-25", "20-Nov-26", "04-Oct-2025", "20 Nov 26")
+  const mmmMatch = str.match(/^(\d{1,2})[-\s/]([A-Za-z]{3,9})[-\s/,]*(\d{2,4})/);
+  if (mmmMatch) {
+    const day = Number(mmmMatch[1]);
+    const monthNum = MONTH_NAME_MAP[mmmMatch[2].toLowerCase()];
+    let yearNum = Number(mmmMatch[3]);
+    if (yearNum < 100) {
+      yearNum = yearNum < 80 ? 2000 + yearNum : 1900 + yearNum;
+    }
+    if (monthNum && day >= 1 && day <= 31 && yearNum >= 1900) {
+      return `${yearNum}-${String(monthNum).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
   }
+
+  // DD/MM/YYYY or DD-MM-YYYY
+  const dmyMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})/);
+  if (dmyMatch) {
+    let yearNum = Number(dmyMatch[3]);
+    if (yearNum < 100) {
+      yearNum = yearNum < 80 ? 2000 + yearNum : 1900 + yearNum;
+    }
+    const p1 = Number(dmyMatch[1]);
+    const p2 = Number(dmyMatch[2]);
+    // Assume D/M/Y unless middle token > 12
+    const day = p2 > 12 ? p2 : p1;
+    const month = p2 > 12 ? p1 : p2;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${yearNum}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+
   return str;
+}
+
+function parseExcelDate(val: unknown): string {
+  return normalizeDateToIso(val);
+}
+
+/**
+ * Extracts active report month ("YYYY-MM") from AersMetadata (Excel Printed Date -> System Date -> UploadedAt -> Today).
+ */
+export function getActiveReportMonthKey(aersMeta?: AersMetadata | null): string {
+  if (aersMeta?.excelPrintedDateTime) {
+    const iso = normalizeDateToIso(aersMeta.excelPrintedDateTime);
+    if (/^\d{4}-\d{2}/.test(iso)) return iso.slice(0, 7);
+  }
+  if (aersMeta?.systemDate && /^\d{4}-\d{2}/.test(aersMeta.systemDate)) {
+    return aersMeta.systemDate.slice(0, 7);
+  }
+  if (aersMeta?.uploadedAt && /^\d{4}-\d{2}/.test(aersMeta.uploadedAt)) {
+    return aersMeta.uploadedAt.slice(0, 7);
+  }
+  return getTodayISO().slice(0, 7);
+}
+
+/**
+ * Evaluates whether a contract has received a payment during the target month (`selectedMonth` = YYYY-MM).
+ * Strictly parses `LAST PAYMENT DATE` first; only uses report-month `totalCollection` / `lastPaidAmount`
+ * when viewing the active report month (so prior months' old dates never falsely show as Paid in Nov/Dec).
+ */
+export function isContractPaidInMonth(params: {
+  lastPayDate?: string;
+  totalCollection?: number;
+  lastPaidAmount?: number;
+  selectedMonth: string;
+  activeReportMonth?: string;
+  mrp?: MrpEnrichment;
+}): boolean {
+  const {
+    lastPayDate,
+    totalCollection = 0,
+    lastPaidAmount = 0,
+    selectedMonth,
+    activeReportMonth,
+    mrp,
+  } = params;
+
+  const iso = normalizeDateToIso(lastPayDate);
+  if (iso && /^\d{4}-\d{2}/.test(iso) && iso.slice(0, 7) === selectedMonth) {
+    return true;
+  }
+
+  // Check MRP monthly matrix slot when viewing a historical 2026 Jan-Oct month
+  if (mrp?.paymentPattern?.length && /^\d{4}-\d{2}$/.test(selectedMonth)) {
+    const slotMatch = mrp.paymentPattern.find(
+      (p) => p.dateKey.slice(0, 7) === selectedMonth && p.status === 'PAID',
+    );
+    if (slotMatch) return true;
+  }
+
+  // Fallback for the active report month: AERS TOTAL_COLLECTION reflects current month receipts
+  const isReportMonth = !activeReportMonth || activeReportMonth === selectedMonth;
+  if (isReportMonth) {
+    if (totalCollection > 0) return true;
+    // Only trust lastPaidAmount alone if lastPayDate isn't explicitly from an older month
+    if (lastPaidAmount > 0 && (!iso || !/^\d{4}-\d{2}/.test(iso))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function buildCompactContractSnapshot(
+  rec: AersRecord,
+): CompactContractSnapshot {
+  const round2 = (n: number) =>
+    Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+  return {
+    c: (rec.cusName || '').trim(),
+    oa: round2(rec.opAge || 0),
+    ca: round2(rec.currentAge || 0),
+    od: Math.round(rec.opBalDebtor || 0),
+    cd: Math.round(rec.closingDebtor || 0),
+    du: Math.round(rec.currentMonthDue || rec.dueBudgetMonth || 0),
+    co: Math.round(rec.totalCollection || 0),
+    lp: normalizeDateToIso(rec.lastPayDate),
+    la: Math.round(rec.lastPaidAmount || 0),
+    dp: Math.round(rec.actualDpd || 0),
+    np: Math.round(rec.npl || 0),
+    ...(rec.opNpl ? { on: Math.round(rec.opNpl) } : {}),
+    ae: Math.round(rec.assignOfficerEfforts || 0),
+    te: Math.round(rec.totalEfforts || 0),
+    ...(rec.nplReason ? { nr: rec.nplReason } : {}),
+    ...(rec.worstCaseProduct ? { wp: rec.worstCaseProduct } : {}),
+    ...(rec.currentStock ? { st: rec.currentStock } : {}),
+    or: getOfficerByOfficeType(rec),
+    ...(rec.recoveryOfficer ? { ro: rec.recoveryOfficer } : {}),
+    ...(rec.marketingOfficer ? { mo: rec.marketingOfficer } : {}),
+    ...(rec.officeType ? { ot: rec.officeType } : {}),
+  };
 }
 
 export interface ParsedAersResult {
   records: AersRecord[];
   metadata: AersMetadata;
   mrpMap?: Map<string, MrpEnrichment>;
+  compactAllContracts?: Record<string, CompactContractSnapshot>;
   watchlistImports?: Sheet2WatchlistRow[];
   isMultiSheetWorkbook?: boolean;
   excludedRegularContractNos?: string[];
@@ -884,8 +1054,10 @@ function parseAersRows(
         'office_type',
         'officer type',
         'officer_type',
+        'officer category',
         'ro/mo',
         'ro / mo',
+        'ro_mo',
         'officer_role',
         'office',
       ) ?? '',
@@ -1052,21 +1224,63 @@ function matchPaymentMonthSlot(
   return null;
 }
 
-function parseMrpSheet(rows: unknown[][]): Map<string, MrpEnrichment> {
+interface MrpSupplementalData {
+  cusName?: string;
+  lastPayDate?: string;
+  lastPaidAmount?: number;
+  currentAge?: number;
+  opAge?: number;
+  opBalDebtor?: number;
+  closingDebtor?: number;
+  dueBudgetMonth?: number;
+  totalCollection?: number;
+  actualDpd?: number;
+  opNpl?: number;
+  npl?: number;
+  officeType?: string;
+  marketingOfficer?: string;
+  recoveryOfficer?: string;
+  assignOfficerEfforts?: number;
+  totalEfforts?: number;
+}
+
+function extractContractNoFromMrpCell(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  const urlMatch = s.match(/contractNo=([A-Z0-9_-]+)/i);
+  if (urlMatch) return normalizeContractNo(urlMatch[1]);
+  const cleanToken = s.split(/\s+/)[0] || s;
+  return normalizeContractNo(cleanToken);
+}
+
+function parseMrpSheet(rows: unknown[][]): {
+  mrpMap: Map<string, MrpEnrichment>;
+  supplementalMap: Map<string, MrpSupplementalData>;
+} {
   const mrpMap = new Map<string, MrpEnrichment>();
-  if (rows.length === 0) return mrpMap;
+  const supplementalMap = new Map<string, MrpSupplementalData>();
+  if (rows.length === 0) return { mrpMap, supplementalMap };
 
   let headerRowIdx = -1;
-  for (let r = 0; r < Math.min(6, rows.length); r++) {
+  for (let r = 0; r < Math.min(8, rows.length); r++) {
     const cells = (rows[r] || []).map((c) =>
       String(c ?? '').trim().toUpperCase().replace(/\s+/g, ' '),
     );
-    if (cells.includes('CONTRACT NO') || cells.includes('CONTRACT_NO')) {
+    if (
+      cells.some(
+        (h) =>
+          h === 'CONTRACT NO' ||
+          h === 'CONTRACT_NO' ||
+          h === 'CONTRACT NO. LINK' ||
+          h === 'CONTRACT NO LINK' ||
+          h === 'CONTRACT_NO_LINK',
+      )
+    ) {
       headerRowIdx = r;
       break;
     }
   }
-  if (headerRowIdx < 0) return mrpMap;
+  if (headerRowIdx < 0) return { mrpMap, supplementalMap };
 
   const rawHeaderCells = rows[headerRowIdx] || [];
   const headerIndex = new Map<string, number>();
@@ -1082,22 +1296,40 @@ function parseMrpSheet(rows: unknown[][]): Map<string, MrpEnrichment> {
     if (slot) paymentColMap.set(idx, slot);
   });
 
-  const getVal = (row: unknown[], ...keys: string[]): string => {
+  const getCellRaw = (row: unknown[], ...keys: string[]): unknown => {
     for (const k of keys) {
       const idx = headerIndex.get(k.toLowerCase());
       if (idx !== undefined && idx < row.length) {
-        const v = String(row[idx] ?? '').trim();
-        if (v) return v;
+        const raw = row[idx];
+        if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+          return raw;
+        }
       }
     }
     return '';
   };
 
+  const getVal = (row: unknown[], ...keys: string[]): string => {
+    const raw = getCellRaw(row, ...keys);
+    return String(raw ?? '').trim();
+  };
+
   for (let r = headerRowIdx + 1; r < rows.length; r++) {
     const row = rows[r] || [];
-    const contractRaw = getVal(row, 'contract no', 'contract_no');
-    if (!contractRaw || contractRaw.toUpperCase() === 'TOTAL') continue;
-    const contractNo = normalizeContractNo(contractRaw);
+    const contractRaw = getVal(
+      row,
+      'contract no',
+      'contract_no',
+      'contract no. link',
+      'contract no link',
+      'contract_no_link',
+      'contract number',
+    );
+    if (!contractRaw || /^(total|grand\s*total|sub\s*total)$/i.test(contractRaw)) {
+      continue;
+    }
+    const contractNo = extractContractNoFromMrpCell(contractRaw);
+    if (!contractNo || contractNo.length < 4) continue;
 
     const paymentByMonth = new Map<number, MrpPaymentMonth>();
     paymentColMap.forEach((slot, colIdx) => {
@@ -1151,6 +1383,50 @@ function parseMrpSheet(rows: unknown[][]): Map<string, MrpEnrichment> {
       !['no', '0', 'false', '-', 'n', 'regular', 'performing'].includes(borderNorm);
     const borderFlagFromCategory = nplCategory.toLowerCase().includes('border');
 
+    const rawLastPay = getCellRaw(
+      row,
+      'last payment date',
+      'last pay date',
+      'last_pay_date',
+      'last_payment_date',
+    );
+    const lastPayIso = rawLastPay !== '' ? normalizeDateToIso(rawLastPay) : '';
+    const rawCurrentAge = getCellRaw(row, 'current age', 'current_age');
+    const rawOpAge = getCellRaw(row, 'op age', 'op_age', 'opening age');
+    const rawOpDebtor = getCellRaw(row, 'op bal debtor', 'op_bal_debtor', 'opening debtor');
+    const rawClosingDebtor = getCellRaw(row, 'closing debtor', 'closing_debtor');
+    const rawDue = getCellRaw(row, 'due budget month', 'due_budget_month', 'current month due', 'current_month_due');
+    const rawColl = getCellRaw(row, 'total collection', 'total_collection');
+    const rawLastPaid = getCellRaw(row, 'last paid amount', 'last_paid_amount');
+    const rawDpd = getCellRaw(row, 'actual dpd', 'actual_dpd', 'dpd');
+    const rawOpNpl = getCellRaw(row, 'op npl', 'op_npl');
+    const rawNpl = getCellRaw(row, 'npl');
+    const rawOffType = getVal(row, 'officer type', 'officer_type', 'office type', 'office_type');
+    const rawMo = stripOfficerPrefix(getVal(row, 'marketing officer', 'marketing_officer'));
+    const rawRo = stripOfficerPrefix(getVal(row, 'recovery officer', 'recovery_officer'));
+    const rawAssignEff = getCellRaw(row, 'assign officer efforts', 'assign_officer_efforts');
+    const rawTotalEff = getCellRaw(row, 'total efforts', 'total_efforts');
+
+    const supEntry: MrpSupplementalData = {
+      cusName: getVal(row, 'customer name', 'cus_name', 'customer_name') || undefined,
+      lastPayDate: lastPayIso || undefined,
+      lastPaidAmount: rawLastPaid !== '' ? parseNumeric(rawLastPaid) : undefined,
+      currentAge: rawCurrentAge !== '' ? parseNumeric(rawCurrentAge) : undefined,
+      opAge: rawOpAge !== '' ? parseNumeric(rawOpAge) : undefined,
+      opBalDebtor: rawOpDebtor !== '' ? parseNumeric(rawOpDebtor) : undefined,
+      closingDebtor: rawClosingDebtor !== '' ? parseNumeric(rawClosingDebtor) : undefined,
+      dueBudgetMonth: rawDue !== '' ? parseNumeric(rawDue) : undefined,
+      totalCollection: rawColl !== '' ? parseNumeric(rawColl) : undefined,
+      actualDpd: rawDpd !== '' ? parseNumeric(rawDpd) : undefined,
+      opNpl: rawOpNpl !== '' ? parseNumeric(rawOpNpl) : undefined,
+      npl: rawNpl !== '' ? parseNumeric(rawNpl) : undefined,
+      officeType: rawOffType ? (getNormalizedOfficerRole(rawOffType) === 'OTHER' ? rawOffType : getNormalizedOfficerRole(rawOffType)) : undefined,
+      marketingOfficer: rawMo || undefined,
+      recoveryOfficer: rawRo || undefined,
+      assignOfficerEfforts: rawAssignEff !== '' ? parseNumeric(rawAssignEff) : undefined,
+      totalEfforts: rawTotalEff !== '' ? parseNumeric(rawTotalEff) : undefined,
+    };
+
     mrpMap.set(contractNo, {
       nplCategory,
       bucketMovement: getVal(row, 'bucket movement', 'bucket_movement'),
@@ -1165,10 +1441,24 @@ function parseMrpSheet(rows: unknown[][]): Map<string, MrpEnrichment> {
       borderNpl: borderFlagFromCol || borderFlagFromCategory,
       borderNplLabel: borderRaw || (borderFlagFromCategory ? nplCategory : ''),
       paymentPattern,
+      cusName: supEntry.cusName,
+      lastPayDate: supEntry.lastPayDate,
+      lastPaidAmount: supEntry.lastPaidAmount,
+      currentAge: supEntry.currentAge,
+      opAge: supEntry.opAge,
+      opBalDebtor: supEntry.opBalDebtor,
+      closingDebtor: supEntry.closingDebtor,
+      dueBudgetMonth: supEntry.dueBudgetMonth,
+      totalCollection: supEntry.totalCollection,
+      actualDpd: supEntry.actualDpd,
+      opNpl: supEntry.opNpl,
+      npl: supEntry.npl,
     });
+
+    supplementalMap.set(contractNo, supEntry);
   }
 
-  return mrpMap;
+  return { mrpMap, supplementalMap };
 }
 
 function parseSheet2Watchlist(rows: unknown[][]): Sheet2WatchlistRow[] {
@@ -2209,13 +2499,18 @@ function applyStrictNplUniverseFilter(
 
   const eligibleRecords: AersRecord[] = [];
   const excludedRegularContractNos: string[] = [];
+  const compactAllContracts: Record<string, CompactContractSnapshot> = {};
 
   for (const r of allRecords) {
-    const mrpHit = mrpMap?.get(normalizeContractNo(r.contractNo));
+    const normNo = normalizeContractNo(r.contractNo);
+    if (normNo) {
+      compactAllContracts[normNo] = buildCompactContractSnapshot(r);
+    }
+    const mrpHit = mrpMap?.get(normNo);
     if (isEligibleNplOrBorderline(r, mrpHit)) {
       eligibleRecords.push(r);
     } else {
-      excludedRegularContractNos.push(normalizeContractNo(r.contractNo));
+      excludedRegularContractNos.push(normNo);
     }
   }
 
@@ -2228,12 +2523,39 @@ function applyStrictNplUniverseFilter(
       bmBranchSnapshot,
     },
     mrpMap,
+    compactAllContracts,
     watchlistImports,
     isMultiSheetWorkbook: Boolean(
       mrpMap || watchlistImports || bmDashboardBelowThree || bmDashboardPortfolio,
     ),
     excludedRegularContractNos,
   };
+}
+
+function sheetLooksLikeAersData(rows: unknown[][]): boolean {
+  for (let r = 0; r < Math.min(8, rows.length); r++) {
+    const cells = (rows[r] || []).map((c) =>
+      String(c ?? '').trim().toUpperCase().replace(/\s+/g, ' '),
+    );
+    const hasContract = cells.some(
+      (h) =>
+        h === 'CONTRACT_NO' ||
+        h === 'CONTRACT NO' ||
+        h === 'CONTRACT NO. LINK' ||
+        h === 'CONTRACT NO LINK',
+    );
+    const hasMetrics = cells.some(
+      (h) =>
+        h === 'CLOSING_DEBTOR' ||
+        h === 'CLOSING DEBTOR' ||
+        h === 'ACTUAL_DPD' ||
+        h === 'ACTUAL DPD' ||
+        h === 'CURRENT_AGE' ||
+        h === 'CURRENT AGE',
+    );
+    if (hasContract && hasMetrics) return true;
+  }
+  return false;
 }
 
 export function parseAersWorkbook(
@@ -2250,10 +2572,30 @@ export function parseAersWorkbook(
     sheetLookup.set(name.trim().toLowerCase(), name);
   });
 
-  const aersSheetName =
-    sheetLookup.get('aers') ??
-    sheetLookup.get('sheet1') ??
-    workbook.SheetNames[0];
+  let aersSheetName =
+    sheetLookup.get('aers') ?? sheetLookup.get('sheet1') ?? '';
+
+  if (!aersSheetName) {
+    for (const candidate of workbook.SheetNames) {
+      if (/bm.*dash|dashboard|interact/i.test(candidate)) continue;
+      if (candidate.trim().toLowerCase() === 'mrp') continue;
+      const sampleRows = XLSX.utils.sheet_to_json<unknown[]>(
+        workbook.Sheets[candidate],
+        { header: 1, defval: '', blankrows: false, range: 0 },
+      );
+      if (sheetLooksLikeAersData(sampleRows.slice(0, 10))) {
+        aersSheetName = candidate;
+        break;
+      }
+    }
+  }
+  if (!aersSheetName) {
+    aersSheetName =
+      sheetLookup.get('mrp') ??
+      workbook.SheetNames.find((n) => !/bm.*dash|dashboard/i.test(n)) ??
+      workbook.SheetNames[0];
+  }
+
   const aersWorksheet = workbook.Sheets[aersSheetName];
   const aersRows = XLSX.utils.sheet_to_json<unknown[]>(aersWorksheet, {
     header: 1,
@@ -2267,14 +2609,39 @@ export function parseAersWorkbook(
     sheetLookup.get('mrp') ??
     workbook.SheetNames.find((n) => n.trim().toLowerCase().includes('mrp'));
   let mrpMap: Map<string, MrpEnrichment> | undefined;
-  if (mrpSheetName && mrpSheetName !== aersSheetName) {
+  if (mrpSheetName) {
     const mrpRows = XLSX.utils.sheet_to_json<unknown[]>(
       workbook.Sheets[mrpSheetName],
       { header: 1, defval: '', blankrows: false },
     );
     const parsedMrp = parseMrpSheet(mrpRows);
-    if (parsedMrp.size > 0) {
-      mrpMap = parsedMrp;
+    if (parsedMrp.mrpMap.size > 0) {
+      mrpMap = parsedMrp.mrpMap;
+    }
+    // Enrich missing fields (e.g. lastPayDate, cusName, debtor, officer) from MRP sheet
+    if (parsedMrp.supplementalMap.size > 0) {
+      baseResult.records = baseResult.records.map((rec) => {
+        const sup = parsedMrp.supplementalMap.get(normalizeContractNo(rec.contractNo));
+        if (!sup) return rec;
+        return {
+          ...rec,
+          cusName: rec.cusName || sup.cusName || rec.cusName,
+          lastPayDate: rec.lastPayDate || sup.lastPayDate || rec.lastPayDate,
+          lastPaidAmount:
+            rec.lastPaidAmount > 0 ? rec.lastPaidAmount : (sup.lastPaidAmount ?? rec.lastPaidAmount),
+          opBalDebtor:
+            rec.opBalDebtor > 0 ? rec.opBalDebtor : (sup.opBalDebtor ?? rec.opBalDebtor),
+          closingDebtor:
+            rec.closingDebtor > 0 ? rec.closingDebtor : (sup.closingDebtor ?? rec.closingDebtor),
+          dueBudgetMonth:
+            rec.dueBudgetMonth > 0 ? rec.dueBudgetMonth : (sup.dueBudgetMonth ?? rec.dueBudgetMonth),
+          totalCollection:
+            rec.totalCollection > 0 ? rec.totalCollection : (sup.totalCollection ?? rec.totalCollection),
+          officeType: rec.officeType || sup.officeType || rec.officeType,
+          marketingOfficer: rec.marketingOfficer || sup.marketingOfficer || rec.marketingOfficer,
+          recoveryOfficer: rec.recoveryOfficer || sup.recoveryOfficer || rec.recoveryOfficer,
+        };
+      });
     }
   }
 
@@ -4807,6 +5174,8 @@ export function computeStaffDailySnapshotMap(
   aersRecords: AersRecord[],
   staffAssignments: StaffAssignedContract[],
   monthKey?: string,
+  compactLookup?: Record<string, CompactContractSnapshot>,
+  activeReportMonth?: string,
 ): Record<string, StaffDailySnapshotEntry> {
   const result: Record<string, StaffDailySnapshotEntry> = {};
   if (!Array.isArray(staffAssignments) || staffAssignments.length === 0) {
@@ -4815,7 +5184,16 @@ export function computeStaffDailySnapshotMap(
 
   const targetMonth = monthKey || getTodayISO().slice(0, 7);
   const scoped = staffAssignments.filter((a) => a && a.monthKey === targetMonth);
-  const activeList = scoped.length > 0 ? scoped : staffAssignments;
+  const rawList = scoped.length > 0 ? scoped : staffAssignments;
+
+  // Deduplicate by unique ID (monthKey::contractNo)
+  const dedupedByKey = new Map<string, StaffAssignedContract>();
+  for (const item of rawList) {
+    const normNo = normalizeContractNo(item.contractNo || '');
+    if (!normNo) continue;
+    dedupedByKey.set(`${item.monthKey}::${normNo}`, item);
+  }
+  const activeList = Array.from(dedupedByKey.values());
 
   const aersByNo = new Map<string, AersRecord>();
   for (const r of aersRecords) {
@@ -4831,6 +5209,8 @@ export function computeStaffDailySnapshotMap(
       paidCount: number;
       totalDue: number;
       totalCollection: number;
+      openingDebtor: number;
+      closingDebtor: number;
       opAgeSum: number;
       closingAgeSum: number;
       reducingCount: number;
@@ -4842,19 +5222,49 @@ export function computeStaffDailySnapshotMap(
   for (const assignment of activeList) {
     const name = assignment.staffName;
     if (!name) continue;
-    const rec = aersByNo.get(normalizeContractNo(assignment.contractNo));
-    const due = Number(rec?.currentMonthDue || rec?.dueBudgetMonth || assignment.assignedDue) || 0;
-    const coll = Number(rec?.totalCollection ?? 0) || 0;
-    const opAge = Number(rec?.opAge ?? assignment.assignedOpAge) || 0;
-    const closingAge = Number(rec?.currentAge ?? assignment.assignedOpAge) || 0;
+    const normNo = normalizeContractNo(assignment.contractNo);
+    const rec = aersByNo.get(normNo);
+    const snap = compactLookup?.[normNo];
+
+    const due =
+      Number(
+        rec?.currentMonthDue ||
+          rec?.dueBudgetMonth ||
+          snap?.du ||
+          assignment.assignedDue,
+      ) || 0;
+    const coll =
+      Number(rec?.totalCollection ?? snap?.co ?? assignment.assignedCollection ?? 0) || 0;
+    const lastPayDate = rec?.lastPayDate || snap?.lp || assignment.assignedLastPayDate || '';
+    const lastPaidAmount =
+      Number(rec?.lastPaidAmount ?? snap?.la ?? assignment.assignedLastPaidAmount ?? 0) || 0;
+
+    const opAge = Number(rec?.opAge ?? snap?.oa ?? assignment.assignedOpAge) || 0;
+    const closingAge =
+      Number(rec?.currentAge ?? snap?.ca ?? assignment.assignedCurrentAge ?? assignment.assignedOpAge) || 0;
+    const opDebtor =
+      Number(rec?.opBalDebtor ?? snap?.od ?? assignment.assignedOpDebtor ?? assignment.assignedDebtor) || 0;
+    const closeDebtor =
+      Number(rec?.closingDebtor ?? snap?.cd ?? assignment.assignedDebtor) || 0;
     const variance = closingAge - opAge;
-    const efforts = Number(rec?.assignOfficerEfforts ?? 0) || 0;
+    const efforts =
+      Number(rec?.assignOfficerEfforts ?? snap?.ae ?? assignment.assignedAssignEfforts ?? 0) || 0;
+
+    const isPaid = isContractPaidInMonth({
+      lastPayDate,
+      totalCollection: coll,
+      lastPaidAmount,
+      selectedMonth: assignment.monthKey || targetMonth,
+      activeReportMonth: activeReportMonth || targetMonth,
+    });
 
     const bucket = grouped.get(name) ?? {
       assignedCount: 0,
       paidCount: 0,
       totalDue: 0,
       totalCollection: 0,
+      openingDebtor: 0,
+      closingDebtor: 0,
       opAgeSum: 0,
       closingAgeSum: 0,
       reducingCount: 0,
@@ -4863,9 +5273,11 @@ export function computeStaffDailySnapshotMap(
     };
 
     bucket.assignedCount += 1;
-    if (coll > 0) bucket.paidCount += 1;
+    if (isPaid) bucket.paidCount += 1;
     bucket.totalDue += due;
     bucket.totalCollection += coll;
+    bucket.openingDebtor += opDebtor;
+    bucket.closingDebtor += closeDebtor;
     bucket.opAgeSum += opAge;
     bucket.closingAgeSum += closingAge;
     if (variance <= -0.05) bucket.reducingCount += 1;
@@ -4886,6 +5298,9 @@ export function computeStaffDailySnapshotMap(
       totalDue: Math.round(s.totalDue),
       totalCollection: Math.round(s.totalCollection),
       collectionPct,
+      openingDebtor: Math.round(s.openingDebtor),
+      closingDebtor: Math.round(s.closingDebtor),
+      debtorReduction: Math.round(s.openingDebtor - s.closingDebtor),
       avgOpAge: s.assignedCount > 0 ? Math.round((s.opAgeSum / s.assignedCount) * 100) / 100 : 0,
       avgClosingAge:
         s.assignedCount > 0 ? Math.round((s.closingAgeSum / s.assignedCount) * 100) / 100 : 0,
@@ -4902,6 +5317,7 @@ export function buildDailyAersSnapshot(
   aersRecords: AersRecord[],
   aersMeta: AersMetadata,
   staffAssignments?: StaffAssignedContract[],
+  compactLookup?: Record<string, CompactContractSnapshot>,
 ): MonthlySnapshot {
   const todayISO = getTodayISO();
   const snapDate = todayISO;
@@ -4977,6 +5393,7 @@ export function buildDailyAersSnapshot(
     0,
   );
 
+  const activeReportMonth = getActiveReportMonthKey(aersMeta);
   const activeSys = captureSystemActiveDateTime();
   return {
     id: `snap_${snapDate}`,
@@ -5005,7 +5422,13 @@ export function buildDailyAersSnapshot(
     sourceFile: aersMeta.fileName,
     staffDailyStats:
       staffAssignments && staffAssignments.length > 0
-        ? computeStaffDailySnapshotMap(aersRecords, staffAssignments, monthKey)
+        ? computeStaffDailySnapshotMap(
+            aersRecords,
+            staffAssignments,
+            monthKey,
+            compactLookup,
+            activeReportMonth,
+          )
         : undefined,
   };
 }

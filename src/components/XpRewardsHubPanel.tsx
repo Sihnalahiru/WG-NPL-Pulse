@@ -16,14 +16,20 @@ import {
   STAFF_FOLLOWUP_NAMES,
   type AersMetadata,
   type AersRecord,
+  type CompactContractSnapshot,
+  type MrpEnrichment,
   type StaffAssignedContract,
 } from '../types/recovery';
 import {
   formatCompactRs,
+  getActiveReportMonthKey,
+  getNormalizedOfficerRole,
   getOfficerByOfficeType,
   isBorderlineNplAccount,
+  isContractPaidInMonth,
   isNplSavedAccount,
   normalizeContractNo,
+  normalizeDateToIso,
 } from '../utils/recoveryEngine';
 import { useLanguage } from '../contexts/LanguageContext';
 import { UserAvatar } from './UserAvatar';
@@ -31,6 +37,8 @@ import { UserAvatar } from './UserAvatar';
 interface XpRewardsHubPanelProps {
   aersRecords: AersRecord[];
   aersMeta: AersMetadata | null;
+  mrpMap?: Map<string, MrpEnrichment>;
+  compactLookup?: Record<string, CompactContractSnapshot>;
   staffAssignments: StaffAssignedContract[];
 }
 
@@ -108,6 +116,9 @@ interface PerformerXpRow {
   reducingCount: number;
   effortsCount: number;
   portfolioCount: number;
+  debtorReduction: number;
+  debtorReductionPct: number;
+  paidCount?: number;
   xpBreakdown: {
     collectionXp: number;
     ratio90Xp: number;
@@ -120,6 +131,8 @@ interface PerformerXpRow {
 export function XpRewardsHubPanel({
   aersRecords,
   aersMeta,
+  mrpMap,
+  compactLookup,
   staffAssignments,
 }: XpRewardsHubPanelProps) {
   const { t } = useLanguage();
@@ -129,17 +142,20 @@ export function XpRewardsHubPanel({
     const rows: PerformerXpRow[] = [];
     const bm = aersMeta?.bmBranchSnapshot;
 
-    // 1. RO / MO Officers from live AERS + BM Snapshot
-    const aersByOfficer = new Map<
+    // 1. RO / MO Officers from live AERS + BM Snapshot (strictly keyed by role + officer)
+    const aersByOfficerKey = new Map<
       string,
       {
-        role: string;
+        officer: string;
+        role: 'RO' | 'MO' | 'OTHER';
         count: number;
         due: number;
         coll: number;
         below1: number;
         nplSavedCount: number;
         nplReducedAmt: number;
+        opDebtor: number;
+        closeDebtor: number;
         efforts: number;
         zeroEffBorderline: number;
         reducing: number;
@@ -148,14 +164,21 @@ export function XpRewardsHubPanel({
 
     for (const r of aersRecords) {
       const off = getOfficerByOfficeType(r);
-      const curr = aersByOfficer.get(off) ?? {
-        role: (r.officeType || 'RO').trim() || 'RO',
+      const normRole = getNormalizedOfficerRole(r.officeType);
+      const roleTag: 'RO' | 'MO' | 'OTHER' =
+        normRole === 'MO' ? 'MO' : normRole === 'RO' ? 'RO' : 'OTHER';
+      const key = `${roleTag}::${off}`;
+      const curr = aersByOfficerKey.get(key) ?? {
+        officer: off,
+        role: roleTag,
         count: 0,
         due: 0,
         coll: 0,
         below1: 0,
         nplSavedCount: 0,
         nplReducedAmt: 0,
+        opDebtor: 0,
+        closeDebtor: 0,
         efforts: 0,
         zeroEffBorderline: 0,
         reducing: 0,
@@ -163,6 +186,8 @@ export function XpRewardsHubPanel({
       curr.count += 1;
       curr.due += Number(r.currentMonthDue || r.dueBudgetMonth) || 0;
       curr.coll += Number(r.totalCollection) || 0;
+      curr.opDebtor += Number(r.opBalDebtor) || 0;
+      curr.closeDebtor += Number(r.closingDebtor) || 0;
       if ((r.currentAge || 0) <= 1.0) curr.below1 += 1;
       if (
         isNplSavedAccount({
@@ -197,20 +222,31 @@ export function XpRewardsHubPanel({
       if (isBorder && (r.assignOfficerEfforts || 0) === 0) {
         curr.zeroEffBorderline += 1;
       }
-      aersByOfficer.set(off, curr);
+      aersByOfficerKey.set(key, curr);
     }
 
     // Merge BM Snapshot RO/MO totals when available for accurate 90 Ratio & Collection %
     const bmMap = new Map<
       string,
-      { role: string; count: number; collPct: number; ratio90: number; totalColl: number; netVar: number }
+      {
+        officer: string;
+        role: 'RO' | 'MO';
+        count: number;
+        collPct: number;
+        ratio90: number;
+        totalColl: number;
+        netVar: number;
+      }
     >();
     if (bm) {
       [...bm.roPerformance, ...bm.moPerformance].forEach((row) => {
+        const normRole = getNormalizedOfficerRole(row.role) === 'MO' ? 'MO' : 'RO';
+        const key = `${normRole}::${row.officer}`;
         const r90 =
           row.totalCount > 0 ? Math.round((row.belowOneCount / row.totalCount) * 1000) / 10 : 0;
-        bmMap.set(row.officer, {
-          role: row.role,
+        bmMap.set(key, {
+          officer: row.officer,
+          role: normRole,
           count: row.totalCount,
           collPct: row.collectionEfficiencyPct || 0,
           ratio90: r90,
@@ -220,14 +256,16 @@ export function XpRewardsHubPanel({
       });
     }
 
-    const allOfficerNames = new Set<string>([
-      ...aersByOfficer.keys(),
+    const allOfficerKeys = new Set<string>([
+      ...aersByOfficerKey.keys(),
       ...bmMap.keys(),
     ]);
 
-    allOfficerNames.forEach((officer) => {
-      const live = aersByOfficer.get(officer);
-      const bmRow = bmMap.get(officer);
+    allOfficerKeys.forEach((key) => {
+      const live = aersByOfficerKey.get(key);
+      const bmRow = bmMap.get(key);
+      const officer = bmRow?.officer || live?.officer || '';
+      if (!officer) return;
       const count = bmRow?.count || live?.count || 0;
       if (count === 0) return;
 
@@ -249,6 +287,11 @@ export function XpRewardsHubPanel({
         live?.nplReducedAmt || 0,
         bmRow && bmRow.netVar < 0 ? Math.abs(bmRow.netVar) : 0,
       );
+      const opDebtor = live?.opDebtor || 0;
+      const closeDebtor = live?.closeDebtor || 0;
+      const debtorReduction = opDebtor - closeDebtor;
+      const debtorReductionPct =
+        opDebtor > 0 ? Math.round((debtorReduction / opDebtor) * 1000) / 10 : 0;
       const effortsCount = live?.efforts || 0;
       const reducingCount = live?.reducing || 0;
 
@@ -277,11 +320,13 @@ export function XpRewardsHubPanel({
       if (effortsCount >= 25) badges.push('High Effort Pro');
       if (live && live.zeroEffBorderline === 0 && live.count > 0) badges.push('Zero-Miss Borderline');
 
+      const roleLabel = bmRow?.role || live?.role || 'RO';
+
       rows.push({
-        id: `officer_${officer}`,
+        id: `officer_${key}`,
         name: officer,
         category: 'RO / MO Officer',
-        roleLabel: bmRow?.role || live?.role || 'RO',
+        roleLabel,
         totalXp,
         level,
         tier,
@@ -293,39 +338,117 @@ export function XpRewardsHubPanel({
         reducingCount,
         effortsCount,
         portfolioCount: count,
+        debtorReduction,
+        debtorReductionPct,
         xpBreakdown: { collectionXp, ratio90Xp, nplSavedXp, effortXp },
         badges,
       });
     });
 
     // 2. Assign Users (all 10 named follow-up officers)
+    // Resolve via AERS -> compactLookup -> MRP -> assignment snapshot; deduplicate by unique Contract No.
+    const activeReportMonth = getActiveReportMonthKey(aersMeta);
+    const hasActiveMonthAssignments = staffAssignments.some(
+      (a) => (a.monthKey || activeReportMonth) === activeReportMonth,
+    );
+    const latestMonth = staffAssignments.reduce((latest, a) => {
+      const m = a.monthKey || activeReportMonth;
+      return m > latest ? m : latest;
+    }, activeReportMonth);
+    const targetMonth = hasActiveMonthAssignments ? activeReportMonth : latestMonth;
+
     const aersByNo = new Map<string, AersRecord>();
     aersRecords.forEach((r) => {
       if (r?.contractNo) aersByNo.set(normalizeContractNo(r.contractNo), r);
     });
 
     STAFF_FOLLOWUP_NAMES.forEach((staffName) => {
-      const assigned = staffAssignments.filter((a) => a.staffName === staffName);
+      const seenContracts = new Set<string>();
+      const assigned: StaffAssignedContract[] = [];
+      for (const a of staffAssignments) {
+        if (a.staffName !== staffName) continue;
+        const mKey = a.monthKey || activeReportMonth;
+        if (mKey !== targetMonth) continue;
+        const cKey = normalizeContractNo(a.contractNo);
+        if (!cKey || seenContracts.has(cKey)) continue;
+        seenContracts.add(cKey);
+        assigned.push(a);
+      }
+
       let due = 0;
       let coll = 0;
       let paid = 0;
       let reducing = 0;
       let below1 = 0;
       let efforts = 0;
+      let opDebtorTotal = 0;
+      let closeDebtorTotal = 0;
 
       assigned.forEach((a) => {
-        const rec = aersByNo.get(normalizeContractNo(a.contractNo));
-        const d = Number(rec?.currentMonthDue || rec?.dueBudgetMonth || a.assignedDue) || 0;
-        const c = Number(rec?.totalCollection ?? 0) || 0;
-        const opAge = Number(rec?.opAge ?? a.assignedOpAge) || 0;
-        const closeAge = Number(rec?.currentAge ?? a.assignedOpAge) || 0;
+        const key = normalizeContractNo(a.contractNo);
+        const rec = aersByNo.get(key);
+        const snap = compactLookup?.[key];
+        const mrp = mrpMap?.get(key);
+
+        const d =
+          Number(
+            rec?.currentMonthDue ||
+              rec?.dueBudgetMonth ||
+              snap?.du ||
+              mrp?.dueBudgetMonth ||
+              a.assignedDue,
+          ) || 0;
+        const c =
+          Number(
+            rec?.totalCollection ??
+              snap?.co ??
+              mrp?.totalCollection ??
+              a.assignedCollection ??
+              0,
+          ) || 0;
+        const lastPaidAmount =
+          Number(rec?.lastPaidAmount ?? snap?.la ?? a.assignedLastPaidAmount ?? 0) || 0;
+        const rawLastPayDate =
+          rec?.lastPayDate || snap?.lp || mrp?.lastPayDate || a.assignedLastPayDate || '';
+        const lastPayDate = normalizeDateToIso(rawLastPayDate) || rawLastPayDate;
+        const isPaid = isContractPaidInMonth({
+          lastPayDate,
+          totalCollection: c,
+          lastPaidAmount,
+          selectedMonth: a.monthKey || targetMonth,
+          activeReportMonth,
+          mrp,
+        });
+
+        const opAge = Number(rec?.opAge ?? snap?.oa ?? a.assignedOpAge) || 0;
+        const closeAge =
+          Number(rec?.currentAge ?? snap?.ca ?? a.assignedCurrentAge ?? a.assignedOpAge) || 0;
+        const opDebtor =
+          Number(
+            rec?.opBalDebtor ??
+              snap?.od ??
+              mrp?.opBalDebtor ??
+              a.assignedOpDebtor ??
+              a.assignedDebtor,
+          ) || 0;
+        const closeDebtor =
+          Number(
+            rec?.closingDebtor ?? snap?.cd ?? mrp?.closingDebtor ?? a.assignedDebtor,
+          ) || 0;
+
         due += d;
         coll += c;
-        if (c > 0) paid += 1;
+        opDebtorTotal += opDebtor;
+        closeDebtorTotal += closeDebtor;
+        if (isPaid) paid += 1;
         if (closeAge <= 1.0) below1 += 1;
         if (closeAge <= opAge - 0.05) reducing += 1;
-        efforts += Number(rec?.assignOfficerEfforts ?? 0) || 0;
+        efforts += Number(rec?.assignOfficerEfforts ?? snap?.ae ?? a.assignedAssignEfforts ?? 0) || 0;
       });
+
+      const debtorReduction = opDebtorTotal - closeDebtorTotal;
+      const debtorReductionPct =
+        opDebtorTotal > 0 ? Math.round((debtorReduction / opDebtorTotal) * 1000) / 10 : 0;
 
       const collPct = due > 0 ? Math.min(200, Math.round((coll / due) * 1000) / 10) : 0;
       const ratio90 =
@@ -335,7 +458,8 @@ export function XpRewardsHubPanel({
 
       const collectionXp = Math.round(Math.min(150, collPct) * 16 + paid * 25);
       const ratio90Xp = Math.round(ratio90 * 12) + (ratio90 >= 90 ? 500 : 0);
-      const nplSavedXp = reducing * 85;
+      const nplSavedXp =
+        reducing * 85 + Math.max(0, Math.round((debtorReduction / 100000) * 20));
       const effortXp = Math.min(1400, efforts * 14);
       const totalXp = collectionXp + ratio90Xp + nplSavedXp + effortXp;
       const tier = getTier(totalXp);
@@ -347,6 +471,7 @@ export function XpRewardsHubPanel({
 
       const badges: string[] = [];
       if (paidHitPct >= 60 && assigned.length > 0) badges.push('Payment Finisher');
+      if (debtorReduction > 0 && debtorReductionPct >= 5) badges.push('Debtor Reducer');
       if (reducing >= 3) badges.push('Age Reducer');
       if (ratio90 >= 90 && assigned.length > 0) badges.push('90% Ratio Club');
       if (efforts >= 15) badges.push('Active Caller');
@@ -355,7 +480,7 @@ export function XpRewardsHubPanel({
         id: `assign_${staffName}`,
         name: staffName,
         category: 'Assign User',
-        roleLabel: 'Follow-Up Staff',
+        roleLabel: `Follow-Up (${targetMonth})`,
         totalXp,
         level,
         tier,
@@ -367,13 +492,16 @@ export function XpRewardsHubPanel({
         reducingCount: reducing,
         effortsCount: efforts,
         portfolioCount: assigned.length,
+        debtorReduction,
+        debtorReductionPct,
+        paidCount: paid,
         xpBreakdown: { collectionXp, ratio90Xp, nplSavedXp, effortXp },
         badges,
       });
     });
 
     return rows.sort((a, b) => b.totalXp - a.totalXp);
-  }, [aersRecords, aersMeta, staffAssignments]);
+  }, [aersRecords, aersMeta, mrpMap, compactLookup, staffAssignments]);
 
   const visiblePerformers = useMemo(() => {
     if (scopeFilter === 'officers') {
@@ -655,7 +783,8 @@ export function XpRewardsHubPanel({
                           </span>
                         </div>
                         <div className="text-[10px] text-zinc-500">
-                          {p.category} · {p.portfolioCount} accts · Coll{' '}
+                          {p.category} · {p.roleLabel} · {p.portfolioCount} accts
+                          {p.category === 'Assign User' ? ` (${p.paidCount ?? 0} Paid)` : ''} · Coll{' '}
                           {formatCompactRs(p.totalCollection)}
                         </div>
                       </div>
@@ -692,7 +821,8 @@ export function XpRewardsHubPanel({
                   <td className="py-2.5 px-3 text-right font-mono text-sky-700 dark:text-sky-400">
                     +{p.xpBreakdown.nplSavedXp}
                     <div className="text-[10px] text-zinc-500">
-                      {p.reducingCount} reducing
+                      {p.reducingCount} red
+                      {p.debtorReduction > 0 ? ` · -${formatCompactRs(p.debtorReduction)}` : ''}
                     </div>
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono text-zinc-700 dark:text-zinc-300">

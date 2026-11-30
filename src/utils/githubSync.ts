@@ -1,6 +1,7 @@
 import type {
   AersMetadata,
   AersRecord,
+  CompactContractSnapshot,
   FileUploadHistoryEntry,
   MonthlySnapshot,
   MrpEnrichment,
@@ -15,15 +16,31 @@ export const LIVE_SYNC_REPO_LABEL = `${GITHUB_OWNER}/${GITHUB_REPO}`;
 const LIVE_DATA_PATH = 'public/data/live-pulse-data.json';
 const GH_TOKEN_STORAGE_KEY = 'wg_v2_admin_gh_pat';
 const GH_TOKEN_BACKUP_KEY = 'wg_permanent_gh_pat_vault';
+const GH_TOKEN_LOCK_KEY = 'wg_v2_gh_pat_locked';
 const IDB_DB_NAME = 'wg_pulse_permanent_vault';
+const IDB_DB_VERSION = 2;
 const IDB_STORE_NAME = 'permanent_config';
+const IDB_CACHE_STORE = 'portfolio_cache';
 const IDB_TOKEN_KEY = 'github_live_pat';
+const IDB_COMPACT_LOOKUP_KEY = 'compact_contract_lookup_v1';
+const CACHE_API_VAULT_NAME = 'wg_pulse_perm_vault_v1';
+const CACHE_API_TOKEN_URL = '/__wg_pulse_gh_vault__';
 const LIVE_SYNC_CHANNEL_NAME = 'wg_pulse_live_sync_v2';
 
-// In-memory permanent mirror so token is immediately available and never expires in-app
+// In-memory permanent mirror + session admin Bearer token (kept only in memory)
 let inMemoryPermanentToken = '';
+let inMemorySessionAdminToken = '';
 let hydrationPromise: Promise<string> | null = null;
+let publishChain: Promise<void> = Promise.resolve();
 const tokenListeners = new Set<() => void>();
+
+export function setSessionAdminToken(token: string | null): void {
+  inMemorySessionAdminToken = typeof token === 'string' ? token.trim() : '';
+}
+
+export function getSessionAdminToken(): string {
+  return inMemorySessionAdminToken;
+}
 
 function notifyTokenListeners(): void {
   tokenListeners.forEach((cb) => {
@@ -42,17 +59,25 @@ export function subscribeGithubTokenChange(listener: () => void): () => void {
   };
 }
 
+function isStaticGithubPagesHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.hostname.toLowerCase().endsWith('.github.io');
+}
+
 function openPermanentVaultDB(): Promise<IDBDatabase | null> {
   if (typeof window === 'undefined' || !('indexedDB' in window)) {
     return Promise.resolve(null);
   }
   return new Promise((resolve) => {
     try {
-      const req = window.indexedDB.open(IDB_DB_NAME, 1);
+      const req = window.indexedDB.open(IDB_DB_NAME, IDB_DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
           db.createObjectStore(IDB_STORE_NAME);
+        }
+        if (!db.objectStoreNames.contains(IDB_CACHE_STORE)) {
+          db.createObjectStore(IDB_CACHE_STORE);
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -106,6 +131,7 @@ async function writeTokenToIndexedDB(token: string): Promise<void> {
         {
           token,
           permanent: true,
+          locked: true,
           neverExpires: true,
           savedAt: new Date().toISOString(),
         },
@@ -126,13 +152,44 @@ async function writeTokenToIndexedDB(token: string): Promise<void> {
   });
 }
 
+async function readTokenFromCacheApi(): Promise<string> {
+  if (typeof window === 'undefined' || !('caches' in window)) return '';
+  try {
+    const cache = await window.caches.open(CACHE_API_VAULT_NAME);
+    const match = await cache.match(CACHE_API_TOKEN_URL);
+    if (!match) return '';
+    const json = (await match.json()) as { token?: string } | null;
+    return typeof json?.token === 'string' ? json.token.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+async function writeTokenToCacheApi(token: string): Promise<void> {
+  if (typeof window === 'undefined' || !('caches' in window)) return;
+  try {
+    const cache = await window.caches.open(CACHE_API_VAULT_NAME);
+    const body = JSON.stringify({ token, locked: true, permanent: true });
+    await cache.put(
+      CACHE_API_TOKEN_URL,
+      new Response(body, { headers: { 'Content-Type': 'application/json' } }),
+    );
+  } catch {
+    // Ignore Cache API restrictions
+  }
+}
+
 function readTokenFromLocalStorage(): string {
   try {
     const primary = (localStorage.getItem(GH_TOKEN_STORAGE_KEY) || '').trim();
-    if (primary) return primary;
+    if (primary) {
+      localStorage.setItem(GH_TOKEN_LOCK_KEY, '1');
+      return primary;
+    }
     const backup = (localStorage.getItem(GH_TOKEN_BACKUP_KEY) || '').trim();
     if (backup) {
       localStorage.setItem(GH_TOKEN_STORAGE_KEY, backup);
+      localStorage.setItem(GH_TOKEN_LOCK_KEY, '1');
       return backup;
     }
   } catch {
@@ -145,9 +202,75 @@ function writeTokenToLocalStorage(token: string): void {
   try {
     localStorage.setItem(GH_TOKEN_STORAGE_KEY, token);
     localStorage.setItem(GH_TOKEN_BACKUP_KEY, token);
+    localStorage.setItem(GH_TOKEN_LOCK_KEY, '1');
   } catch {
     // Ignore storage restriction
   }
+}
+
+export async function readCompactLookupFromIDB(): Promise<Record<string, CompactContractSnapshot>> {
+  const db = await openPermanentVaultDB();
+  if (!db) return {};
+  return new Promise((resolve) => {
+    try {
+      if (!db.objectStoreNames.contains(IDB_CACHE_STORE)) {
+        db.close();
+        resolve({});
+        return;
+      }
+      const tx = db.transaction(IDB_CACHE_STORE, 'readonly');
+      const store = tx.objectStore(IDB_CACHE_STORE);
+      const req = store.get(IDB_COMPACT_LOOKUP_KEY);
+      req.onsuccess = () => {
+        const val = req.result;
+        if (val && typeof val === 'object' && !Array.isArray(val)) {
+          resolve(val as Record<string, CompactContractSnapshot>);
+        } else {
+          resolve({});
+        }
+      };
+      req.onerror = () => resolve({});
+      tx.oncomplete = () => {
+        try {
+          db.close();
+        } catch {
+          // Ignore
+        }
+      };
+    } catch {
+      resolve({});
+    }
+  });
+}
+
+export async function writeCompactLookupToIDB(
+  lookup: Record<string, CompactContractSnapshot>,
+): Promise<void> {
+  const db = await openPermanentVaultDB();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      if (!db.objectStoreNames.contains(IDB_CACHE_STORE)) {
+        db.close();
+        resolve();
+        return;
+      }
+      const tx = db.transaction(IDB_CACHE_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_CACHE_STORE);
+      store.put(lookup, IDB_COMPACT_LOOKUP_KEY);
+      tx.oncomplete = () => {
+        try {
+          db.close();
+        } catch {
+          // Ignore
+        }
+        resolve();
+      };
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
 }
 
 export interface LiveCloudPayload {
@@ -156,6 +279,7 @@ export interface LiveCloudPayload {
   aersRecords: AersRecord[];
   aersMeta: AersMetadata | null;
   mrpMap: Record<string, MrpEnrichment>;
+  compactLookup?: Record<string, CompactContractSnapshot>;
   openingBaseline: OpeningOfficerBaseline | null;
   trackedContracts: TrackedContract[];
   monthlySnapshots: MonthlySnapshot[];
@@ -163,47 +287,120 @@ export interface LiveCloudPayload {
   uploadHistory?: FileUploadHistoryEntry[];
 }
 
+export interface ServerGithubStatus {
+  configured: boolean;
+  locked: boolean;
+  source: 'env' | 'session' | 'none';
+  masked: string;
+}
+
+export async function fetchServerGithubStatus(): Promise<ServerGithubStatus | null> {
+  if (isStaticGithubPagesHost()) return null;
+  try {
+    const res = await fetch('/api/admin/github-status', { cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<ServerGithubStatus>;
+    if (typeof data.configured === 'boolean') {
+      return {
+        configured: data.configured,
+        locked: Boolean(data.locked),
+        source:
+          data.source === 'env' || data.source === 'session' ? data.source : 'none',
+        masked: typeof data.masked === 'string' ? data.masked : '',
+      };
+    }
+  } catch {
+    // Express server unavailable
+  }
+  return null;
+}
+
+export async function lockServerGithubToken(
+  token: string,
+  adminToken?: string,
+): Promise<{ ok: boolean; error?: string }> {
+  if (isStaticGithubPagesHost()) return { ok: true };
+  const auth = (adminToken || inMemorySessionAdminToken || '').trim();
+  if (!auth) return { ok: false, error: 'Admin session token required.' };
+  try {
+    const res = await fetch('/api/admin/github-token', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${auth}`,
+      },
+      body: JSON.stringify({ token: token.trim() }),
+    });
+    if (res.ok || res.status === 409) {
+      return { ok: true };
+    }
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    return { ok: false, error: err.error || `Server lock status ${res.status}` };
+  } catch {
+    return { ok: true };
+  }
+}
+
 export function getSavedGithubToken(): string {
   if (inMemoryPermanentToken) return inMemoryPermanentToken;
   const stored = readTokenFromLocalStorage();
   if (stored) {
     inMemoryPermanentToken = stored;
-    // Mirror into IndexedDB vault silently so it survives localStorage clears
     writeTokenToIndexedDB(stored).catch(() => {});
+    writeTokenToCacheApi(stored).catch(() => {});
     return stored;
   }
   return '';
 }
 
 /**
- * Hydrates the permanent, non-expiring GitHub token from localStorage or IndexedDB vault.
- * Once saved, the token never expires and is automatically restored across reloads & PWA launches.
+ * Hydrates the permanent, non-expiring GitHub token from localStorage, IndexedDB, or Cache API vault.
+ * Once saved, the token is permanently locked and automatically restored across reloads & PWA launches.
  */
 export async function hydratePermanentGithubToken(): Promise<string> {
   const existing = getSavedGithubToken();
   if (existing) {
-    await writeTokenToIndexedDB(existing);
+    writeTokenToIndexedDB(existing).catch(() => {});
+    writeTokenToCacheApi(existing).catch(() => {});
     return existing;
   }
   if (!hydrationPromise) {
-    hydrationPromise = readTokenFromIndexedDB()
-      .then((vaultToken) => {
-        if (vaultToken) {
-          inMemoryPermanentToken = vaultToken;
-          writeTokenToLocalStorage(vaultToken);
-          notifyTokenListeners();
-        }
-        return vaultToken;
-      })
-      .finally(() => {
-        hydrationPromise = null;
-      });
+    hydrationPromise = (async () => {
+      const idbToken = await readTokenFromIndexedDB();
+      if (idbToken) {
+        inMemoryPermanentToken = idbToken;
+        writeTokenToLocalStorage(idbToken);
+        writeTokenToCacheApi(idbToken).catch(() => {});
+        notifyTokenListeners();
+        return idbToken;
+      }
+      const cacheToken = await readTokenFromCacheApi();
+      if (cacheToken) {
+        inMemoryPermanentToken = cacheToken;
+        writeTokenToLocalStorage(cacheToken);
+        writeTokenToIndexedDB(cacheToken).catch(() => {});
+        notifyTokenListeners();
+        return cacheToken;
+      }
+      return '';
+    })().finally(() => {
+      hydrationPromise = null;
+    });
   }
   return hydrationPromise;
 }
 
 export function hasConfiguredGithubToken(): boolean {
   return getSavedGithubToken().trim().length > 0;
+}
+
+export function isGithubTokenPermanentlyLocked(): boolean {
+  if (hasConfiguredGithubToken()) return true;
+  try {
+    return localStorage.getItem(GH_TOKEN_LOCK_KEY) === '1' && Boolean(readTokenFromLocalStorage());
+  } catch {
+    return false;
+  }
 }
 
 export function getMaskedGithubTokenPreview(): string {
@@ -214,18 +411,23 @@ export function getMaskedGithubTokenPreview(): string {
 }
 
 /**
- * Saves the GitHub token permanently with NO expiration.
- * Rule: Never overwrites or erases an already-saved token with an empty string.
+ * Saves the GitHub token once and permanently locks all 3 vaults (localStorage, IndexedDB, Cache API).
+ * Rule: Never overwrites or erases an already-locked token.
  */
 export function saveGithubToken(token: string): boolean {
   const clean = token.trim();
   if (!clean) {
-    // Strict permanence rule: never wipe an existing saved token via blank save
+    return false;
+  }
+  // Permanent lock guard: if a token is already stored & locked, refuse overwriting it
+  const alreadySaved = getSavedGithubToken();
+  if (alreadySaved) {
     return false;
   }
   inMemoryPermanentToken = clean;
   writeTokenToLocalStorage(clean);
   writeTokenToIndexedDB(clean).catch(() => {});
+  writeTokenToCacheApi(clean).catch(() => {});
   notifyTokenListeners();
   return true;
 }
@@ -267,6 +469,23 @@ export function subscribeLocalTabUpdates(
   } catch {
     return () => {};
   }
+}
+
+async function tryFetchServerLiveData(): Promise<LiveCloudPayload | null> {
+  if (isStaticGithubPagesHost()) return null;
+  try {
+    const res = await fetch(`/api/live-data?t=${Date.now()}`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<LiveCloudPayload> & { empty?: boolean };
+    if (data && !data.empty && Array.isArray(data.aersRecords)) {
+      return data as LiveCloudPayload;
+    }
+  } catch {
+    // Express /api/live-data unavailable
+  }
+  return null;
 }
 
 async function tryFetchGithubApiRaw(
@@ -336,96 +555,180 @@ async function tryFetchStaticHosted(ts: number): Promise<LiveCloudPayload | null
   return null;
 }
 
-// Fetch latest shared data for ALL users (Browser URL & Installed Windows PC App)
+function pickFresherPayload(
+  a: LiveCloudPayload | null,
+  b: LiveCloudPayload | null,
+): LiveCloudPayload | null {
+  if (!a) return b;
+  if (!b) return a;
+  const ta = Date.parse(a.updatedAt || '');
+  const tb = Date.parse(b.updatedAt || '');
+  if (Number.isFinite(ta) && Number.isFinite(tb)) {
+    return ta >= tb ? a : b;
+  }
+  return a;
+}
+
+// Fetch latest shared data for ALL users (Express Server, Browser URL & Installed Windows PC App)
 export async function fetchLiveCloudData(options?: {
   background?: boolean;
 }): Promise<LiveCloudPayload | null> {
   const ts = Date.now();
   const savedToken = await hydratePermanentGithubToken();
+  const serverData = await tryFetchServerLiveData();
 
-  // If Admin has a permanent GitHub token, authenticated API gives 5,000 req/hr with 0s CDN delay
+  // When running with Express backend & local file exists cleanly: check if GitHub has newer
+  if (serverData && options?.background && !savedToken) {
+    return serverData;
+  }
+
+  let remoteData: LiveCloudPayload | null = null;
   if (savedToken) {
-    const apiData = await tryFetchGithubApiRaw(ts, savedToken);
-    if (apiData) return apiData;
+    remoteData = await tryFetchGithubApiRaw(ts, savedToken);
+  }
+  if (!remoteData && options?.background) {
+    remoteData =
+      (await tryFetchRawGithub(ts)) ??
+      (await tryFetchStaticHosted(ts)) ??
+      (await tryFetchGithubApiRaw(ts));
+  } else if (!remoteData) {
+    remoteData =
+      (await tryFetchGithubApiRaw(ts)) ??
+      (await tryFetchRawGithub(ts)) ??
+      (await tryFetchStaticHosted(ts));
   }
 
-  // On background auto-polling without token, prefer raw.githubusercontent.com first
-  // so shared branch-office IPs never hit GitHub's 60 req/hr unauthenticated API limit
-  if (options?.background) {
-    const rawData = await tryFetchRawGithub(ts);
-    if (rawData) return rawData;
-
-    const staticData = await tryFetchStaticHosted(ts);
-    if (staticData) return staticData;
-
-    return tryFetchGithubApiRaw(ts);
-  }
-
-  // On initial load / manual refresh: try GitHub API raw (0s delay) -> raw.githubusercontent -> static Pages
-  const apiData = await tryFetchGithubApiRaw(ts);
-  if (apiData) return apiData;
-
-  const rawData = await tryFetchRawGithub(ts);
-  if (rawData) return rawData;
-
-  return tryFetchStaticHosted(ts);
+  return pickFresherPayload(serverData, remoteData);
 }
 
-// Push updated data to GitHub repo (Admin only)
-export async function publishLiveCloudData(
+async function putLivePayloadToGithubWithRetry(
   payload: LiveCloudPayload,
-  githubToken: string,
+  token: string,
 ): Promise<void> {
-  const token = githubToken.trim() || (await hydratePermanentGithubToken());
-  if (!token) {
-    throw new Error('GitHub Personal Access Token is required once to enable permanent live sync.');
-  }
-
   const apiUrl = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/contents/${LIVE_DATA_PATH}`;
-
-  // Get existing file SHA if it exists
-  let sha: string | undefined;
-  const getRes = await fetch(`${apiUrl}?t=${Date.now()}`, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/vnd.github+json',
-    },
-    cache: 'no-store',
-  });
-
-  if (getRes.ok) {
-    const existing = (await getRes.json()) as { sha?: string };
-    sha = existing.sha;
-  }
-
-  // Encode JSON safely as UTF-8 Base64
   const jsonString = JSON.stringify(payload);
   const bytes = new TextEncoder().encode(jsonString);
   let binary = '';
-  for (let i = 0; i < bytes.byteLength; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
   }
   const contentBase64 = btoa(binary);
 
-  const putRes = await fetch(apiUrl, {
-    method: 'PUT',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/vnd.github+json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      message: `Live AERS & Upload Sync (${payload.updatedAt})`,
-      content: contentBase64,
-      ...(sha ? { sha } : {}),
-    }),
-  });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let sha: string | undefined;
+    const getRes = await fetch(`${apiUrl}?t=${Date.now()}`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+      },
+      cache: 'no-store',
+    });
 
-  if (!putRes.ok) {
+    if (getRes.ok) {
+      const existing = (await getRes.json()) as { sha?: string };
+      sha = existing.sha;
+    }
+
+    const putRes = await fetch(apiUrl, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        message: `Live AERS & Assign User Sync (${payload.updatedAt})`,
+        content: contentBase64,
+        ...(sha ? { sha } : {}),
+      }),
+    });
+
+    if (putRes.ok) {
+      return;
+    }
+    if (putRes.status === 409 && attempt < 2) {
+      continue;
+    }
     const errBody = await putRes.text();
     throw new Error(`GitHub Sync failed (${putRes.status}): ${errBody.slice(0, 140)}`);
   }
-
-  // Also broadcast instantly to any other open browser tabs or installed PC PWA windows on this machine
-  notifyLocalTabsOfUpdate(payload.updatedAt);
 }
+
+export interface PublishLiveResult {
+  savedToServer: boolean;
+  syncedToGithub: boolean;
+  githubError?: string;
+}
+
+// Push updated data to Express server AND GitHub repo (serialized to avoid 409 SHA races)
+export async function publishLiveCloudData(
+  payload: LiveCloudPayload,
+  githubToken?: string,
+  adminToken?: string,
+): Promise<PublishLiveResult> {
+  let result: PublishLiveResult = { savedToServer: false, syncedToGithub: false };
+
+  const task = publishChain.then(async () => {
+    const authToken = (adminToken || inMemorySessionAdminToken || '').trim();
+    const clientGhToken =
+      (githubToken || '').trim() || (await hydratePermanentGithubToken());
+
+    // 1. Save to Express /api/live-data if running on Express server and authenticated
+    if (!isStaticGithubPagesHost() && authToken) {
+      try {
+        const res = await fetch('/api/live-data', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            savedToServer?: boolean;
+            syncedToGithub?: boolean;
+            githubError?: string;
+          };
+          result = {
+            savedToServer: Boolean(data.savedToServer ?? true),
+            syncedToGithub: Boolean(data.syncedToGithub),
+            githubError: data.githubError,
+          };
+        }
+      } catch {
+        // Server endpoint unreachable; proceed with direct GitHub API if token configured
+      }
+    }
+
+    // 2. If server did not already push to GitHub, push via client vault token
+    if (!result.syncedToGithub && clientGhToken) {
+      try {
+        await putLivePayloadToGithubWithRetry(payload, clientGhToken);
+        result.syncedToGithub = true;
+        result.githubError = undefined;
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'GitHub publish failed';
+        result.githubError = errMsg;
+        if (!result.savedToServer) {
+          throw err;
+        }
+      }
+    }
+
+    if (!result.savedToServer && !result.syncedToGithub) {
+      throw new Error(
+        'Could not save to server or GitHub Live Sync. Unlock Admin Mode or configure your GitHub token.',
+      );
+    }
+
+    notifyLocalTabsOfUpdate(payload.updatedAt);
+  });
+
+  publishChain = task.catch(() => {});
+  await task;
+  return result;
+}
+

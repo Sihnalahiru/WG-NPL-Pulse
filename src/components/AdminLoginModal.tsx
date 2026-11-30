@@ -5,18 +5,21 @@ import {
   Infinity as InfinityIcon,
   KeyRound,
   Lock,
-  RefreshCw,
   ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
 import { SecurityVaultIllustration } from './FinanceIllustrations';
 import {
+  fetchServerGithubStatus,
   getMaskedGithubTokenPreview,
   hasConfiguredGithubToken,
   hydratePermanentGithubToken,
+  isGithubTokenPermanentlyLocked,
+  lockServerGithubToken,
   saveGithubToken,
   subscribeGithubTokenChange,
+  type ServerGithubStatus,
 } from '../utils/githubSync';
 
 interface AdminLoginModalProps {
@@ -43,13 +46,13 @@ export function AdminLoginModal({
 }: AdminLoginModalProps) {
   const [password, setPassword] = useState('');
   const [hasPermanentToken, setHasPermanentToken] = useState(() =>
-    hasConfiguredGithubToken(),
+    isGithubTokenPermanentlyLocked(),
   );
   const [maskedToken, setMaskedToken] = useState(() =>
     getMaskedGithubTokenPreview(),
   );
+  const [serverStatus, setServerStatus] = useState<ServerGithubStatus | null>(null);
   const [ghTokenInput, setGhTokenInput] = useState('');
-  const [isReplacingToken, setIsReplacingToken] = useState(false);
   const [ghSavedFeedback, setGhSavedFeedback] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -57,14 +60,25 @@ export function AdminLoginModal({
 
   useEffect(() => {
     const syncTokenState = () => {
-      setHasPermanentToken(hasConfiguredGithubToken());
+      setHasPermanentToken(
+        hasConfiguredGithubToken() || isGithubTokenPermanentlyLocked(),
+      );
       setMaskedToken(getMaskedGithubTokenPreview());
     };
     hydratePermanentGithubToken().then(syncTokenState).catch(() => {});
+    fetchServerGithubStatus()
+      .then((status) => {
+        if (status) setServerStatus(status);
+      })
+      .catch(() => {});
     return subscribeGithubTokenChange(syncTokenState);
   }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const isLocked = hasPermanentToken || Boolean(serverStatus?.locked);
+  const displayMaskedKey =
+    maskedToken || serverStatus?.masked || 'Server Environment / Session Locked';
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -114,20 +128,25 @@ export function AdminLoginModal({
     }
   };
 
-  const handleSaveGhToken = () => {
+  const handleSaveGhToken = async () => {
+    if (isLocked) return;
     const clean = ghTokenInput.trim();
-    if (!clean) {
+    if (!clean || clean.length < 20) {
       setErrorMsg('Please paste a valid GitHub Personal Access Token.');
       return;
     }
     setErrorMsg(null);
-    saveGithubToken(clean);
+    const saved = saveGithubToken(clean);
+    if (saved) {
+      await lockServerGithubToken(clean);
+      const updatedServer = await fetchServerGithubStatus();
+      if (updatedServer) setServerStatus(updatedServer);
+    }
     setGhTokenInput('');
-    setIsReplacingToken(false);
     setHasPermanentToken(true);
     setMaskedToken(getMaskedGithubTokenPreview());
     setGhSavedFeedback(true);
-    setTimeout(() => setGhSavedFeedback(false), 4000);
+    setTimeout(() => setGhSavedFeedback(false), 5000);
   };
 
   const handlePublishClick = async () => {
@@ -135,10 +154,12 @@ export function AdminLoginModal({
     setLoading(true);
     setErrorMsg(null);
     try {
-      if (ghTokenInput.trim()) {
-        saveGithubToken(ghTokenInput);
+      if (!isLocked && ghTokenInput.trim().length >= 20) {
+        const saved = saveGithubToken(ghTokenInput.trim());
+        if (saved) {
+          await lockServerGithubToken(ghTokenInput.trim());
+        }
         setGhTokenInput('');
-        setIsReplacingToken(false);
       }
       await onForcePublishNow();
     } catch (err) {
@@ -166,8 +187,6 @@ export function AdminLoginModal({
       setLoading(false);
     }
   };
-
-  const showTokenSetupForm = !hasPermanentToken || isReplacingToken;
 
   return (
     <div
@@ -275,10 +294,10 @@ export function AdminLoginModal({
                 </button>
               </div>
 
-              {/* GitHub Live Cloud Sync — Permanent One-Time Setup Rule */}
+              {/* GitHub Live Cloud Sync — Strictly Locked Permanent Setup */}
               <div
                 className={`p-4 rounded-xl border space-y-3 ${
-                  hasPermanentToken && !isReplacingToken
+                  isLocked
                     ? 'bg-emerald-50/60 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-900/70'
                     : 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-200 dark:border-blue-900'
                 }`}
@@ -286,52 +305,48 @@ export function AdminLoginModal({
                 <div className="flex items-center justify-between gap-2">
                   <div
                     className={`flex items-center gap-1.5 text-xs font-semibold ${
-                      hasPermanentToken && !isReplacingToken
+                      isLocked
                         ? 'text-emerald-900 dark:text-emerald-200'
                         : 'text-blue-900 dark:text-blue-200'
                     }`}
                   >
-                    {hasPermanentToken && !isReplacingToken ? (
+                    {isLocked ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                     ) : (
                       <KeyRound className="w-3.5 h-3.5 text-blue-600" />
                     )}
-                    {hasPermanentToken && !isReplacingToken
-                      ? 'Permanent Live Sync Connected'
-                      : 'One-Time GitHub Live Sync Setup'}
+                    {isLocked
+                      ? 'Permanent Live Sync Locked'
+                      : 'Final One-Time GitHub Token Lock'}
                   </div>
 
-                  {hasPermanentToken && !isReplacingToken && (
+                  {isLocked && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">
                       <InfinityIcon className="w-3 h-3" />
-                      Never Expires
+                      Permanently Locked
                     </span>
                   )}
                 </div>
 
-                {!showTokenSetupForm ? (
+                {isLocked ? (
                   <div className="space-y-2.5">
                     <p className="text-[11px] text-emerald-900/85 dark:text-emerald-200/85 leading-relaxed">
-                      Your GitHub token is permanently saved in the dual browser vault (<code>localStorage + IndexedDB</code>). It will <strong>never expire</strong> and will <strong>never ask again</strong> — every file upload auto-publishes live to all URL &amp; Windows PC App users.
+                      GitHub Live Sync is <strong>permanently locked</strong> (triple vault + server persistence). It will <strong>never ask for a token again</strong> and cannot be overwritten — every upload and manual Assign User save persists live automatically.
                     </p>
                     <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white/80 dark:bg-slate-950/80 border border-emerald-200/80 dark:border-emerald-900/60 text-[11px]">
                       <span className="font-mono text-slate-700 dark:text-slate-300">
-                        Saved Key: <strong>{maskedToken}</strong>
+                        Locked Key: <strong>{displayMaskedKey}</strong>
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setIsReplacingToken(true)}
-                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                      >
-                        <RefreshCw className="w-3 h-3" />
-                        Replace
-                      </button>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+                        <Lock className="w-3 h-3" />
+                        Read-Only Lock
+                      </span>
                     </div>
                   </div>
                 ) : (
                   <div className="space-y-2.5">
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                      Add your GitHub Personal Access Token (<code>repo</code> scope, set to <strong>No expiration</strong> on GitHub) <strong>once</strong>. After saving, WG Pulse locks it permanently and never asks for it again.
+                      Enter your GitHub Personal Access Token (<code>repo</code> scope, <strong>No expiration</strong>) for the <strong>final time</strong>. Once saved, it permanently locks and never asks again. (For preview servers, also set <code>GITHUB_TOKEN</code> in Secrets.)
                     </p>
                     <div className="flex items-center gap-2">
                       <input
@@ -346,32 +361,20 @@ export function AdminLoginModal({
                         onClick={handleSaveGhToken}
                         className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 text-white hover:bg-slate-700 whitespace-nowrap"
                       >
-                        Save Permanently
+                        Lock Forever
                       </button>
                     </div>
-                    {isReplacingToken && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsReplacingToken(false);
-                          setGhTokenInput('');
-                        }}
-                        className="text-[11px] text-slate-500 hover:underline"
-                      >
-                        Cancel (keep existing permanent token)
-                      </button>
-                    )}
                   </div>
                 )}
 
                 {ghSavedFeedback && (
                   <p className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    Token locked permanently — will never expire or ask again.
+                    Token permanently locked — you will never need to re-enter it.
                   </p>
                 )}
 
-                {onForcePublishNow && (hasPermanentToken || ghTokenInput.trim()) && (
+                {onForcePublishNow && (
                   <button
                     type="button"
                     disabled={loading}
@@ -379,7 +382,7 @@ export function AdminLoginModal({
                     className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
                   >
                     <CloudUpload className="w-3.5 h-3.5" />
-                    {loading ? 'Publishing...' : 'Publish Current Data Live Now'}
+                    {loading ? 'Publishing...' : 'Publish & Save Live Now'}
                   </button>
                 )}
               </div>

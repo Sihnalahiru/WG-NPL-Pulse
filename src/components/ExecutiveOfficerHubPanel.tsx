@@ -24,6 +24,7 @@ import {
   STAFF_FOLLOWUP_NAMES,
   type AersMetadata,
   type AersRecord,
+  type CompactContractSnapshot,
   type MonthlySnapshot,
   type MrpEnrichment,
   type MrpPaymentMonth,
@@ -38,12 +39,14 @@ import {
   extractBelowOneQuickWins,
   formatCompactRs,
   formatCurrencyRs,
+  getActiveReportMonthKey,
   getBranchPortfolioTotals,
   getNormalizedOfficerRole,
-  getOfficerByOfficeType,
   getTodayISO,
+  isContractPaidInMonth,
   isWorstCategory,
   normalizeContractNo,
+  normalizeDateToIso,
   normalizeEvaluableFromAers,
 } from '../utils/recoveryEngine';
 import type { EvaluableAccount } from '../utils/recoveryEngine';
@@ -55,6 +58,7 @@ interface ExecutiveOfficerHubPanelProps {
   aersRecords: AersRecord[];
   aersMeta: AersMetadata | null;
   mrpMap?: Map<string, MrpEnrichment>;
+  compactLookup?: Record<string, CompactContractSnapshot>;
   openingBaseline: OpeningOfficerBaseline | null;
   monthlySnapshots: MonthlySnapshot[];
   selectedOfficer: string;
@@ -78,7 +82,9 @@ interface EvaluatedAssignContract {
   cusName: string;
   vehicleNo: string;
   dpd: number;
+  opDebtor: number;
   closingDebtor: number;
+  debtorReduction: number;
   closingNpl: number;
   currentMonthDue: number;
   totalCollection: number;
@@ -131,6 +137,7 @@ export function ExecutiveOfficerHubPanel({
   aersRecords,
   aersMeta,
   mrpMap,
+  compactLookup,
   openingBaseline,
   monthlySnapshots,
   selectedOfficer,
@@ -337,13 +344,16 @@ export function ExecutiveOfficerHubPanel({
 
     return Array.from(unified.entries())
       .map(([key, entry]) => {
-        const officerItems = evaluableItems.filter(
-          (i) =>
-            i &&
-            i.officer.toLowerCase() === entry.officer.toLowerCase() &&
-            (getNormalizedOfficerRole(i.officeType) === entry.role ||
-              getNormalizedOfficerRole(i.officeType) === 'OTHER'),
-        );
+        const officerItems = evaluableItems.filter((i) => {
+          if (!i || i.officer.toLowerCase() !== entry.officer.toLowerCase()) {
+            return false;
+          }
+          const role = getNormalizedOfficerRole(i.officeType);
+          return (
+            role === entry.role ||
+            (role === 'OTHER' && !asStr(i.officeType).trim() && entry.role === 'RO')
+          );
+        });
         const row = evalRowByKey.get(key) ?? evalRowByName.get(entry.officer.toLowerCase());
 
         let borderline = { totalCount: 0, totalCapitalAtRisk: 0, totalDebtorAtRisk: 0 };
@@ -430,6 +440,11 @@ export function ExecutiveOfficerHubPanel({
   }, [officerCards, officerRoleFilter]);
 
   // ========== TAB 2: ASSIGN USER MONITOR (NO RO/MO DETAILS) ==========
+  const activeReportMonth = useMemo(
+    () => getActiveReportMonthKey(aersMeta),
+    [aersMeta],
+  );
+
   const monthOptions = useMemo(() => {
     const keys = new Set<string>([getDefaultMonthKey()]);
     CAMPAIGN_MONTHS.forEach((m) => keys.add(m.monthKey));
@@ -439,13 +454,17 @@ export function ExecutiveOfficerHubPanel({
     return Array.from(keys).sort();
   }, [staffAssignments]);
 
-  const monthAssignments = useMemo(
-    () =>
-      asArray<StaffAssignedContract>(staffAssignments).filter(
-        (a) => a.monthKey === selectedMonth,
-      ),
-    [staffAssignments, selectedMonth],
-  );
+  // Deduplicate by unique ID contractNo per selectedMonth
+  const monthAssignments = useMemo(() => {
+    const deduped = new Map<string, StaffAssignedContract>();
+    asArray<StaffAssignedContract>(staffAssignments).forEach((a) => {
+      if (a.monthKey !== selectedMonth) return;
+      const normNo = normalizeContractNo(a.contractNo);
+      if (!normNo) return;
+      deduped.set(normNo, a);
+    });
+    return Array.from(deduped.values());
+  }, [staffAssignments, selectedMonth]);
 
   const parsedBulkTokens = useMemo(() => {
     const parts = asStr(bulkText)
@@ -468,12 +487,14 @@ export function ExecutiveOfficerHubPanel({
     let duplicates = 0;
     let newCount = 0;
     parsedBulkTokens.forEach((tok) => {
-      if (aersByNo.has(tok)) matched += 1;
+      if (aersByNo.has(tok) || compactLookup?.[tok] || safeMrpMap.has(tok)) {
+        matched += 1;
+      }
       if (existingForTargetUser.has(tok)) duplicates += 1;
       else newCount += 1;
     });
     return { total: parsedBulkTokens.length, matched, duplicates, newCount };
-  }, [parsedBulkTokens, aersByNo, existingForTargetUser]);
+  }, [parsedBulkTokens, aersByNo, compactLookup, safeMrpMap, existingForTargetUser]);
 
   const handleAssignBulkSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -483,19 +504,34 @@ export function ExecutiveOfficerHubPanel({
     parsedBulkTokens.forEach((tok) => {
       if (existingForTargetUser.has(tok)) return;
       const aers = aersByNo.get(tok);
-      const opAge = Number(aers?.opAge ?? aers?.currentAge ?? 0) || 0;
-      const due = Number(aers?.currentMonthDue || aers?.dueBudgetMonth || 0) || 0;
-      const coll = Number(aers?.totalCollection ?? 0) || 0;
+      const snap = compactLookup?.[tok];
+      const mrp = safeMrpMap.get(tok);
+      const opAge = Number(aers?.opAge ?? snap?.oa ?? aers?.currentAge ?? snap?.ca ?? 0) || 0;
+      const due =
+        Number(aers?.currentMonthDue || aers?.dueBudgetMonth || snap?.du || mrp?.dueBudgetMonth || 0) ||
+        0;
+      const coll = Number(aers?.totalCollection ?? snap?.co ?? mrp?.totalCollection ?? 0) || 0;
       itemsToAdd.push({
         contractNo: aers?.contractNo ?? tok,
         staffName: bulkTargetUser,
         monthKey: selectedMonth,
         assignedAt: today,
         assignedOpAge: opAge,
-        assignedDebtor: Number(aers?.closingDebtor ?? 0) || 0,
-        assignedNpl: Number(aers?.npl ?? 0) || 0,
+        assignedOpDebtor: Number(aers?.opBalDebtor ?? snap?.od ?? mrp?.opBalDebtor ?? 0) || 0,
+        assignedDebtor: Number(aers?.closingDebtor ?? snap?.cd ?? mrp?.closingDebtor ?? 0) || 0,
+        assignedOpNpl: Number(aers?.opNpl ?? snap?.on ?? 0) || 0,
+        assignedNpl: Number(aers?.npl ?? snap?.np ?? 0) || 0,
         assignedDue: due,
         assignedCollection: coll,
+        assignedCusName: asStr(aers?.cusName || snap?.c || mrp?.cusName).trim() || undefined,
+        assignedCurrentAge: Number(aers?.currentAge ?? snap?.ca ?? 0) || 0,
+        assignedActualDpd: Number(aers?.actualDpd ?? snap?.dp ?? 0) || 0,
+        assignedLastPayDate:
+          normalizeDateToIso(asStr(aers?.lastPayDate || snap?.lp || mrp?.lastPayDate)) ||
+          undefined,
+        assignedLastPaidAmount: Number(aers?.lastPaidAmount ?? snap?.la ?? 0) || 0,
+        assignedAssignEfforts: Number(aers?.assignOfficerEfforts ?? snap?.ae ?? 0) || 0,
+        assignedTotalEfforts: Number(aers?.totalEfforts ?? snap?.te ?? 0) || 0,
         note: assignNote.trim() || undefined,
       });
     });
@@ -511,23 +547,46 @@ export function ExecutiveOfficerHubPanel({
     return monthAssignments.map((assignment) => {
       const key = normalizeContractNo(assignment.contractNo);
       const aers = aersByNo.get(key);
+      const snap = compactLookup?.[key];
+      const mrp = safeMrpMap.get(key);
+
       const currentMonthDue =
-        Number(aers?.currentMonthDue || aers?.dueBudgetMonth || assignment.assignedDue) || 0;
-      const totalCollection = Number(aers?.totalCollection ?? 0) || 0;
-      const lastPaidAmount = Number(aers?.lastPaidAmount ?? 0) || 0;
-      const lastPayDate = asStr(aers?.lastPayDate);
-      const hasRecentPayDate = Boolean(
-        lastPayDate &&
-        (lastPayDate.includes('Nov') ||
-         lastPayDate.startsWith('2026-11') ||
-         lastPayDate.includes('2026') ||
-         lastPayDate.includes('Oct') ||
-         lastPayDate.startsWith('2026-10')),
+        Number(
+          aers?.currentMonthDue ||
+            aers?.dueBudgetMonth ||
+            snap?.du ||
+            mrp?.dueBudgetMonth ||
+            assignment.assignedDue,
+        ) || 0;
+      const totalCollection =
+        Number(
+          aers?.totalCollection ??
+            snap?.co ??
+            mrp?.totalCollection ??
+            assignment.assignedCollection ??
+            0,
+        ) || 0;
+      const lastPaidAmount =
+        Number(aers?.lastPaidAmount ?? snap?.la ?? assignment.assignedLastPaidAmount ?? 0) ||
+        0;
+      const rawLastPayDate = asStr(
+        aers?.lastPayDate || snap?.lp || mrp?.lastPayDate || assignment.assignedLastPayDate,
       );
-      const isPaid = totalCollection > 0 || lastPaidAmount > 0 || hasRecentPayDate;
+      const lastPayDate = normalizeDateToIso(rawLastPayDate) || rawLastPayDate;
+      const isPaid = isContractPaidInMonth({
+        lastPayDate,
+        totalCollection,
+        lastPaidAmount,
+        selectedMonth,
+        activeReportMonth,
+        mrp,
+      });
       const pendingDue = Math.max(0, currentMonthDue - totalCollection);
-      const opAge = Number(aers?.opAge ?? assignment.assignedOpAge) || 0;
-      const closingAge = Number(aers?.currentAge ?? assignment.assignedOpAge) || 0;
+      const opAge = Number(aers?.opAge ?? snap?.oa ?? assignment.assignedOpAge) || 0;
+      const closingAge =
+        Number(
+          aers?.currentAge ?? snap?.ca ?? assignment.assignedCurrentAge ?? assignment.assignedOpAge,
+        ) || 0;
       const ageVariance = Number((closingAge - opAge).toFixed(2));
       let trend: 'reducing' | 'steady' | 'worsening' = 'steady';
       if (ageVariance <= -0.05) {
@@ -535,24 +594,45 @@ export function ExecutiveOfficerHubPanel({
       } else if (ageVariance >= 0.05) {
         trend = 'worsening';
       }
-      const assignEfforts = Number(aers?.assignOfficerEfforts ?? 0) || 0;
-      const totalEfforts = Number(aers?.totalEfforts ?? 0) || 0;
+
+      const opDebtor =
+        Number(
+          aers?.opBalDebtor ??
+            snap?.od ??
+            mrp?.opBalDebtor ??
+            assignment.assignedOpDebtor ??
+            assignment.assignedDebtor,
+        ) || 0;
+      const closingDebtor =
+        Number(aers?.closingDebtor ?? snap?.cd ?? mrp?.closingDebtor ?? assignment.assignedDebtor) ||
+        0;
+      const debtorReduction = opDebtor - closingDebtor;
+
+      const assignEfforts =
+        Number(aers?.assignOfficerEfforts ?? snap?.ae ?? assignment.assignedAssignEfforts ?? 0) ||
+        0;
+      const totalEfforts =
+        Number(aers?.totalEfforts ?? snap?.te ?? assignment.assignedTotalEfforts ?? 0) || 0;
       const effortPct = Math.min(100, Math.round((assignEfforts / 3) * 100));
-      const nplReason = asStr(aers?.nplReason);
-      const worstCaseProduct = asStr(aers?.worstCaseProduct);
+      const nplReason = asStr(aers?.nplReason || snap?.nr);
+      const worstCaseProduct = asStr(aers?.worstCaseProduct || snap?.wp);
 
       return {
         assignment,
-        matchedInAers: Boolean(aers),
-        cusName: asStr(aers?.cusName) || 'Not in latest AERS',
-        vehicleNo: asStr(aers?.currentStock),
-        dpd: Number(aers?.actualDpd ?? 0) || 0,
-        closingDebtor: Number(aers?.closingDebtor ?? assignment.assignedDebtor) || 0,
-        closingNpl: Number(aers?.npl ?? assignment.assignedNpl) || 0,
+        matchedInAers: Boolean(aers || snap || mrp),
+        cusName:
+          asStr(aers?.cusName || snap?.c || mrp?.cusName || assignment.assignedCusName) ||
+          'Not in latest AERS',
+        vehicleNo: asStr(aers?.currentStock || snap?.st),
+        dpd: Number(aers?.actualDpd ?? snap?.dp ?? assignment.assignedActualDpd ?? 0) || 0,
+        opDebtor,
+        closingDebtor,
+        debtorReduction,
+        closingNpl: Number(aers?.npl ?? snap?.np ?? assignment.assignedNpl) || 0,
         currentMonthDue,
         totalCollection,
-        lastPaidAmount: Number(aers?.lastPaidAmount ?? 0) || 0,
-        lastPayDate: asStr(aers?.lastPayDate),
+        lastPaidAmount,
+        lastPayDate,
         pendingDue,
         isPaid,
         opAge,
@@ -567,7 +647,7 @@ export function ExecutiveOfficerHubPanel({
         worstCaseProduct,
       };
     });
-  }, [monthAssignments, aersByNo]);
+  }, [monthAssignments, aersByNo, compactLookup, safeMrpMap, selectedMonth, activeReportMonth]);
 
   const scopedAssignContracts = useMemo(() => {
     if (selectedAssignUser === 'ALL') return evaluatedAssignContracts;
@@ -583,6 +663,13 @@ export function ExecutiveOfficerHubPanel({
     const totalDue = scopedAssignContracts.reduce((s, c) => s + c.currentMonthDue, 0);
     const totalColl = scopedAssignContracts.reduce((s, c) => s + c.totalCollection, 0);
     const totalPendingDue = scopedAssignContracts.reduce((s, c) => s + c.pendingDue, 0);
+    const totalOpDebtor = scopedAssignContracts.reduce((s, c) => s + c.opDebtor, 0);
+    const totalClosingDebtor = scopedAssignContracts.reduce((s, c) => s + c.closingDebtor, 0);
+    const debtorReduction = totalOpDebtor - totalClosingDebtor;
+    const debtorReductionPct =
+      totalOpDebtor > 0
+        ? Math.round((debtorReduction / totalOpDebtor) * 1000) / 10
+        : 0;
     const reducing = scopedAssignContracts.filter((c) => c.trend === 'reducing').length;
     const steady = scopedAssignContracts.filter((c) => c.trend === 'steady').length;
     const worsening = scopedAssignContracts.filter((c) => c.trend === 'worsening').length;
@@ -612,6 +699,10 @@ export function ExecutiveOfficerHubPanel({
       totalDue,
       totalColl,
       totalPendingDue,
+      totalOpDebtor,
+      totalClosingDebtor,
+      debtorReduction,
+      debtorReductionPct,
       collPct: totalDue > 0 ? Math.round((totalColl / totalDue) * 100) : paid > 0 ? 100 : 0,
       reducing,
       steady,
@@ -630,6 +721,7 @@ export function ExecutiveOfficerHubPanel({
       const count = items.length;
       const paid = items.filter((c) => c.isPaid).length;
       const pending = count - paid;
+      const paidPct = count > 0 ? Math.round((paid / count) * 100) : 0;
       const reducing = items.filter((c) => c.trend === 'reducing').length;
       const steady = items.filter((c) => c.trend === 'steady').length;
       const worsening = items.filter((c) => c.trend === 'worsening').length;
@@ -637,25 +729,46 @@ export function ExecutiveOfficerHubPanel({
       const totalColl = items.reduce((s, c) => s + c.totalCollection, 0);
       const collPct =
         totalDue > 0 ? Math.round((totalColl / totalDue) * 100) : paid > 0 ? 100 : 0;
+      const totalOpDebtor = items.reduce((s, c) => s + c.opDebtor, 0);
+      const totalClosingDebtor = items.reduce((s, c) => s + c.closingDebtor, 0);
+      const debtorReduction = totalOpDebtor - totalClosingDebtor;
+      const debtorReductionPct =
+        totalOpDebtor > 0
+          ? Math.round((debtorReduction / totalOpDebtor) * 1000) / 10
+          : 0;
       const assignEff = items.reduce((s, c) => s + c.assignEfforts, 0);
       const zeroEff = items.filter((c) => c.assignEfforts <= 0).length;
       const avgOpAge = count > 0 ? items.reduce((s, c) => s + c.opAge, 0) / count : 0;
       const avgCloseAge = count > 0 ? items.reduce((s, c) => s + c.closingAge, 0) / count : 0;
+
+      const xp =
+        count > 0
+          ? Math.round(paidPct * 12) +
+            paid * 25 +
+            Math.round(Math.min(150, collPct) * 14) +
+            Math.max(0, Math.round((debtorReduction / 100_000) * 35)) +
+            (debtorReductionPct > 0 ? Math.round(debtorReductionPct * 8) : 0) +
+            reducing * 60 +
+            Math.min(1200, assignEff * 12)
+          : 0;
 
       return {
         staffName,
         count,
         paid,
         pending,
-        paidPct: count > 0 ? Math.round((paid / count) * 100) : 0,
+        paidPct,
         reducing,
         steady,
         worsening,
         totalDue,
         totalColl,
         collPct,
+        debtorReduction,
+        debtorReductionPct,
         assignEff,
         zeroEff,
+        xp,
         avgVariance: Number((avgCloseAge - avgOpAge).toFixed(2)),
       };
     });
@@ -1428,13 +1541,22 @@ export function ExecutiveOfficerHubPanel({
 
                 <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                   <span className="text-[10px] font-medium uppercase text-slate-500 dark:text-slate-400 block">
-                    Effort Status
+                    Debtor Reduction
                   </span>
-                  <div className="mt-1 text-lg font-bold font-mono text-blue-700 dark:text-blue-400">
-                    {assignDashboardBreakdown.totalAssignEff.toLocaleString()}
+                  <div
+                    className={`mt-1 text-lg font-bold font-mono ${
+                      assignDashboardBreakdown.debtorReduction >= 0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {assignDashboardBreakdown.debtorReduction >= 0 ? '−' : '+'}
+                    {formatCompactRs(Math.abs(assignDashboardBreakdown.debtorReduction))}
                   </div>
-                  <div className="text-[11px] font-mono text-rose-600 dark:text-rose-400">
-                    {assignDashboardBreakdown.zeroEff} with 0 efforts
+                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {assignDashboardBreakdown.debtorReductionPct >= 0 ? '+' : ''}
+                    {assignDashboardBreakdown.debtorReductionPct.toFixed(1)}% · Eff{' '}
+                    {assignDashboardBreakdown.totalAssignEff.toLocaleString()}
                   </div>
                 </div>
               </div>
@@ -1447,7 +1569,9 @@ export function ExecutiveOfficerHubPanel({
                     Assigned Contracts by Closing Age Group
                   </span>
                   <span className="font-mono text-slate-500 dark:text-slate-400">
-                    Pending Due: {formatCompactRs(assignDashboardBreakdown.totalPendingDue)}
+                    Op {formatCompactRs(assignDashboardBreakdown.totalOpDebtor)} → Close{' '}
+                    {formatCompactRs(assignDashboardBreakdown.totalClosingDebtor)} · Pending{' '}
+                    {formatCompactRs(assignDashboardBreakdown.totalPendingDue)}
                   </span>
                 </div>
                 <div className="grid grid-cols-5 gap-2 text-center tabular-nums">
@@ -1549,16 +1673,20 @@ export function ExecutiveOfficerHubPanel({
 
                         <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[10px] font-mono">
                           <span className="text-slate-600 dark:text-slate-300">
-                            Coll {u.collPct}%
+                            Coll {u.collPct}% ·{' '}
+                            <span
+                              className={
+                                u.debtorReduction >= 0
+                                  ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                  : 'text-rose-600 dark:text-rose-400 font-semibold'
+                              }
+                            >
+                              {u.debtorReduction >= 0 ? '−' : '+'}
+                              {formatCompactRs(Math.abs(u.debtorReduction))}
+                            </span>
                           </span>
-                          <span
-                            className={
-                              u.zeroEff > 0
-                                ? 'text-rose-600 dark:text-rose-400 font-semibold'
-                                : 'text-blue-600 dark:text-blue-400 font-semibold'
-                            }
-                          >
-                            {u.assignEff} Eff ({u.zeroEff} zero)
+                          <span className="text-red-700 dark:text-red-400 font-bold">
+                            {u.xp.toLocaleString()} XP
                           </span>
                         </div>
                       </>
@@ -2258,7 +2386,7 @@ export function ExecutiveOfficerHubPanel({
                             totalCollection={item.totalCollection}
                             compact={true}
                           />
-                          <div className="mt-1 flex items-center gap-2 text-[10px]">
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-mono">
                             {item.isPaid ? (
                               <span className="inline-flex items-center gap-0.5 text-emerald-700 dark:text-emerald-400 font-semibold">
                                 <CheckCircle2 className="w-3 h-3" />
@@ -2268,6 +2396,11 @@ export function ExecutiveOfficerHubPanel({
                               <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-400 font-semibold">
                                 <Clock className="w-3 h-3" />
                                 Pending {formatCompactRs(item.pendingDue)}
+                              </span>
+                            )}
+                            {item.lastPayDate && (
+                              <span className="text-slate-500 dark:text-slate-400">
+                                · Last Pay: {item.lastPayDate}
                               </span>
                             )}
                           </div>
@@ -2286,6 +2419,18 @@ export function ExecutiveOfficerHubPanel({
                           <div className="text-[11px] text-slate-700 dark:text-slate-300">
                             {formatCurrencyRs(item.closingDebtor)}
                           </div>
+                          {item.opDebtor > 0 && (
+                            <div
+                              className={`text-[10px] font-semibold ${
+                                item.debtorReduction >= 0
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              Op {formatCompactRs(item.opDebtor)} → {item.debtorReduction >= 0 ? '−' : '+'}
+                              {formatCompactRs(Math.abs(item.debtorReduction))}
+                            </div>
+                          )}
                           <div className="text-[10px] text-slate-500">
                             Age: {item.opAge.toFixed(2)} → {item.closingAge.toFixed(2)}
                           </div>
