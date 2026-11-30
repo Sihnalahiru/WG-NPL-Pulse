@@ -316,11 +316,23 @@ export function StaffFollowUpMonitorPanel({
       const aers = aersByNo.get(tok);
       const snap = compactLookup?.[tok];
       const mrp = mrpMap?.get(tok);
-      const opAge = Number(aers?.opAge ?? snap?.oa ?? aers?.currentAge ?? snap?.ca) || 0;
+      const opAge =
+        Number(mrp?.opAge ?? aers?.opAge ?? snap?.oa ?? aers?.currentAge ?? snap?.ca) || 0;
       const due =
-        Number(aers?.currentMonthDue || aers?.dueBudgetMonth || snap?.du || mrp?.dueBudgetMonth) || 0;
+        Number(
+          mrp?.dueBudgetMonth ||
+            aers?.currentMonthDue ||
+            aers?.dueBudgetMonth ||
+            snap?.du,
+        ) || 0;
+      const opDeb =
+        Number(mrp?.opBalDebtor ?? aers?.opBalDebtor ?? snap?.od) || 0;
+      const closeDeb =
+        Number(mrp?.closingDebtor ?? aers?.closingDebtor ?? snap?.cd) || 0;
+      const derivedColl = opDeb > closeDeb ? opDeb - closeDeb : 0;
       const coll =
-        Number(aers?.totalCollection ?? snap?.co ?? mrp?.totalCollection) || 0;
+        Number(mrp?.totalCollection ?? aers?.totalCollection ?? snap?.co) ||
+        derivedColl;
 
       itemsToAdd.push({
         contractNo: aers?.contractNo ?? tok,
@@ -328,19 +340,20 @@ export function StaffFollowUpMonitorPanel({
         monthKey: selectedMonth,
         assignedAt: today,
         assignedOpAge: opAge,
-        assignedOpDebtor: Number(aers?.opBalDebtor ?? snap?.od ?? mrp?.opBalDebtor) || 0,
-        assignedDebtor: Number(aers?.closingDebtor ?? snap?.cd ?? mrp?.closingDebtor) || 0,
-        assignedOpNpl: Number(aers?.opNpl ?? snap?.on) || 0,
-        assignedNpl: Number(aers?.npl ?? snap?.np) || 0,
+        assignedOpDebtor: opDeb,
+        assignedDebtor: closeDeb,
+        assignedOpNpl: Number(mrp?.opNpl ?? aers?.opNpl ?? snap?.on) || 0,
+        assignedNpl: Number(mrp?.npl ?? aers?.npl ?? snap?.np) || 0,
         assignedDue: due,
         assignedCollection: coll,
-        assignedCusName: (aers?.cusName || snap?.c || mrp?.cusName || '').trim() || undefined,
-        assignedCurrentAge: Number(aers?.currentAge ?? snap?.ca) || 0,
-        assignedActualDpd: Number(aers?.actualDpd ?? snap?.dp) || 0,
+        assignedCusName: (mrp?.cusName || aers?.cusName || snap?.c || '').trim() || undefined,
+        assignedCurrentAge: Number(mrp?.currentAge ?? aers?.currentAge ?? snap?.ca) || 0,
+        assignedActualDpd: Number(mrp?.actualDpd ?? aers?.actualDpd ?? snap?.dp) || 0,
         assignedLastPayDate:
-          normalizeDateToIso(aers?.lastPayDate || snap?.lp || mrp?.lastPayDate || '') ||
+          normalizeDateToIso(mrp?.lastPayDate || aers?.lastPayDate || snap?.lp || '') ||
           undefined,
-        assignedLastPaidAmount: Number(aers?.lastPaidAmount ?? snap?.la) || 0,
+        assignedLastPaidAmount:
+          Number(mrp?.lastPaidAmount ?? aers?.lastPaidAmount ?? snap?.la) || derivedColl,
         assignedAssignEfforts: Number(aers?.assignOfficerEfforts ?? snap?.ae) || 0,
         assignedTotalEfforts: Number(aers?.totalEfforts ?? snap?.te) || 0,
         note: assignNote.trim() || undefined,
@@ -362,37 +375,72 @@ export function StaffFollowUpMonitorPanel({
       const snap = compactLookup?.[key];
       const mrp = mrpMap?.get(key);
 
+      const opDebtor =
+        Number(
+          mrp?.opBalDebtor ??
+            aers?.opBalDebtor ??
+            snap?.od ??
+            assignment.assignedOpDebtor ??
+            assignment.assignedDebtor,
+        ) || 0;
+      const closingDebtor =
+        Number(
+          mrp?.closingDebtor ??
+            aers?.closingDebtor ??
+            snap?.cd ??
+            assignment.assignedDebtor,
+        ) || 0;
+      const debtorReduction = opDebtor - closingDebtor;
+      const estimatedDebtorPayment = debtorReduction > 0 ? debtorReduction : 0;
+
       const currentMonthDue =
         Number(
-          aers?.currentMonthDue ||
+          mrp?.dueBudgetMonth ||
+            aers?.currentMonthDue ||
             aers?.dueBudgetMonth ||
             snap?.du ||
-            mrp?.dueBudgetMonth ||
             assignment.assignedDue,
         ) || 0;
-      const totalCollection =
+
+      const rawLastPayDate =
+        mrp?.lastPayDate || aers?.lastPayDate || snap?.lp || assignment.assignedLastPayDate || '';
+      const lastPayDate = normalizeDateToIso(rawLastPayDate) || rawLastPayDate;
+
+      const explicitCollection =
         Number(
-          aers?.totalCollection ??
+          mrp?.totalCollection ??
+            aers?.totalCollection ??
             snap?.co ??
-            mrp?.totalCollection ??
             assignment.assignedCollection ??
             0,
         ) || 0;
-      const lastPaidAmount =
-        Number(aers?.lastPaidAmount ?? snap?.la ?? assignment.assignedLastPaidAmount ?? 0) ||
-        0;
-      const rawLastPayDate =
-        aers?.lastPayDate || snap?.lp || mrp?.lastPayDate || assignment.assignedLastPayDate || '';
-      const lastPayDate = normalizeDateToIso(rawLastPayDate) || rawLastPayDate;
 
       const isPaid = isContractPaidInMonth({
         lastPayDate,
-        totalCollection,
-        lastPaidAmount,
+        totalCollection: explicitCollection,
+        lastPaidAmount: Number(mrp?.lastPaidAmount ?? aers?.lastPaidAmount ?? snap?.la ?? 0) || 0,
         selectedMonth,
         activeReportMonth,
         mrp,
       });
+
+      // Use explicit collection if available, otherwise use (OP Debtor - Current Debtor) difference
+      const totalCollection =
+        explicitCollection > 0
+          ? explicitCollection
+          : isPaid
+            ? estimatedDebtorPayment
+            : 0;
+
+      const lastPaidAmount =
+        Number(
+          mrp?.lastPaidAmount ??
+            aers?.lastPaidAmount ??
+            snap?.la ??
+            assignment.assignedLastPaidAmount ??
+            0,
+        ) || (isPaid ? estimatedDebtorPayment : 0);
+
       const pendingDue = Math.max(0, currentMonthDue - totalCollection);
       const collectionPct =
         currentMonthDue > 0
@@ -401,10 +449,14 @@ export function StaffFollowUpMonitorPanel({
             ? 100
             : 0;
 
-      const opAge = Number(aers?.opAge ?? snap?.oa ?? assignment.assignedOpAge) || 0;
+      const opAge = Number(mrp?.opAge ?? aers?.opAge ?? snap?.oa ?? assignment.assignedOpAge) || 0;
       const closingAge =
         Number(
-          aers?.currentAge ?? snap?.ca ?? assignment.assignedCurrentAge ?? assignment.assignedOpAge,
+          mrp?.currentAge ??
+            aers?.currentAge ??
+            snap?.ca ??
+            assignment.assignedCurrentAge ??
+            assignment.assignedOpAge,
         ) || 0;
       const ageVariance = Number((closingAge - opAge).toFixed(2));
 
@@ -414,19 +466,6 @@ export function StaffFollowUpMonitorPanel({
       } else if (ageVariance >= 0.05) {
         trend = 'worsening';
       }
-
-      const opDebtor =
-        Number(
-          aers?.opBalDebtor ??
-            snap?.od ??
-            mrp?.opBalDebtor ??
-            assignment.assignedOpDebtor ??
-            assignment.assignedDebtor,
-        ) || 0;
-      const closingDebtor =
-        Number(aers?.closingDebtor ?? snap?.cd ?? mrp?.closingDebtor ?? assignment.assignedDebtor) ||
-        0;
-      const debtorReduction = opDebtor - closingDebtor;
 
       const assignEfforts =
         Number(aers?.assignOfficerEfforts ?? snap?.ae ?? assignment.assignedAssignEfforts ?? 0) ||
@@ -442,11 +481,11 @@ export function StaffFollowUpMonitorPanel({
         assignment,
         matchedInAers: Boolean(aers || snap || mrp),
         cusName:
+          mrp?.cusName ||
           aers?.cusName ||
           snap?.c ||
-          mrp?.cusName ||
           assignment.assignedCusName ||
-          'Not in latest AERS',
+          'Not in latest MRP/AERS',
         vehicleNo: aers?.currentStock || snap?.st || '',
         nextDueDate: aers?.nextDueDate || '',
         lastPayDate,
@@ -460,11 +499,13 @@ export function StaffFollowUpMonitorPanel({
         closingAge,
         ageVariance,
         trend,
-        actualDpd: Number(aers?.actualDpd ?? snap?.dp ?? assignment.assignedActualDpd ?? 0) || 0,
+        actualDpd:
+          Number(mrp?.actualDpd ?? aers?.actualDpd ?? snap?.dp ?? assignment.assignedActualDpd ?? 0) ||
+          0,
         opDebtor,
         closingDebtor,
         debtorReduction,
-        closingNpl: Number(aers?.npl ?? snap?.np ?? assignment.assignedNpl) || 0,
+        closingNpl: Number(mrp?.npl ?? aers?.npl ?? snap?.np ?? assignment.assignedNpl) || 0,
         assignEfforts,
         totalEfforts,
         effortPct,
@@ -1071,7 +1112,7 @@ export function StaffFollowUpMonitorPanel({
                     30-Day Daily Collection Trend — {filterStaff === 'ALL' ? 'All Assigned Officers' : filterStaff}
                   </h3>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Pulled from daily AERS snapshots (Rs. Thousands collected vs. Collection % achievement)
+                    Pulled from daily AERS/MRP snapshots (Rs. Thousands collected vs. Collection % achievement)
                   </p>
                 </div>
               </div>
@@ -1082,7 +1123,7 @@ export function StaffFollowUpMonitorPanel({
 
             {historyTimeline.length === 0 ? (
               <div className="py-12 text-center text-xs text-zinc-500 dark:text-zinc-400">
-                No historical daily snapshots found for this selection yet. Upload a daily AERS workbook or click{' '}
+                No historical daily snapshots found for this selection yet. Upload a daily AERS/MRP workbook or click{' '}
                 <strong>{t('logTodaySnapshot')}</strong> (Admin) to start tracking 30-day officer trends.
               </div>
             ) : (
@@ -1385,7 +1426,7 @@ export function StaffFollowUpMonitorPanel({
                   Bulk Contract Numbers
                 </label>
                 <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  {bulkPreview.total} detected · {bulkPreview.matchedAers} in AERS · {bulkPreview.newCount} new
+                  {bulkPreview.total} detected · {bulkPreview.matchedAers} in MRP/AERS · {bulkPreview.newCount} new
                   {bulkPreview.duplicates > 0 ? ` · ${bulkPreview.duplicates} duplicate` : ''}
                 </span>
               </div>
@@ -1429,7 +1470,7 @@ export function StaffFollowUpMonitorPanel({
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Due-Date Collection Achieved
+            Estimated Payment (Op − Current Debtor)
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="text-xl font-bold font-mono text-emerald-700 dark:text-emerald-400">
@@ -1465,7 +1506,7 @@ export function StaffFollowUpMonitorPanel({
             </span>
           </div>
           <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-            {formatCompactRs(kpiTotals.totalOpDebtor)} → {formatCompactRs(kpiTotals.totalClosingDebtor)} · Pending Due {formatCompactRs(kpiTotals.totalPendingDue)}
+            {formatCompactRs(kpiTotals.totalOpDebtor)} → {formatCompactRs(kpiTotals.totalClosingDebtor)}
           </div>
         </div>
 
@@ -1531,7 +1572,7 @@ export function StaffFollowUpMonitorPanel({
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Assign User Due vs. Collection (Rs. Thousands)
+                Assign User Due vs. Estimated Collection (Rs. Thousands)
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Live comparison across active Assign Users for {formatMonthLabel(selectedMonth)}
@@ -1575,7 +1616,7 @@ export function StaffFollowUpMonitorPanel({
                 />
                 <Legend wrapperStyle={{ fontSize: '12px' }} />
                 <Bar dataKey="dueK" name="Monthly Due (k)" fill="#94a3b8" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="collectedK" name="Collected (k)" fill="#10b981" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="collectedK" name="Collected / Est. Pay (k)" fill="#10b981" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -1592,7 +1633,7 @@ export function StaffFollowUpMonitorPanel({
                 Assign User Performance Cards ({formatMonthLabel(selectedMonth)})
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Paid ratio is calculated from Column L (LAST PAYMENT DATE) in {formatMonthLabel(selectedMonth)}. Click any card for contract-wise details.
+                Paid ratio is calculated from MRP LAST PAYMENT DATE in {formatMonthLabel(selectedMonth)}, and payment amount is estimated from (OP Debtor − DEBTOR). Click any card for contract-wise details.
               </p>
             </div>
           </div>
@@ -1685,10 +1726,10 @@ export function StaffFollowUpMonitorPanel({
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-3 gap-1.5 text-[11px]">
                       <div>
                         <span className="text-slate-500 dark:text-slate-400 block text-[10px]">
-                          Due Coll.
+                          Est. Paid
                         </span>
-                        <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
-                          {staff.collectionPct}%
+                        <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                          {formatCompactRs(staff.totalCollection)}
                         </span>
                       </div>
                       <div className="text-center">
@@ -2042,7 +2083,7 @@ export function StaffFollowUpMonitorPanel({
                                 <CheckCircle2 className="w-3 h-3" />
                                 Paid ({item.lastPayDate || formatMonthLabel(selectedMonth)})
                                 {item.totalCollection > 0
-                                  ? ` · Coll ${formatCompactRs(item.totalCollection)}`
+                                  ? ` · Est. Pay ${formatCompactRs(item.totalCollection)}`
                                   : ''}
                               </span>
                             ) : (
@@ -2070,9 +2111,9 @@ export function StaffFollowUpMonitorPanel({
                             {item.actualDpd} DPD
                           </span>
                           <div className="text-[11px] text-slate-700 dark:text-slate-300">
-                            {formatCurrencyRs(item.closingDebtor)}
+                            Cur: {formatCurrencyRs(item.closingDebtor)}
                           </div>
-                          {item.opDebtor > 0 && (
+                          {item.opDebtor !== 0 && (
                             <div
                               className={`text-[10px] font-semibold ${
                                 item.debtorReduction >= 0
