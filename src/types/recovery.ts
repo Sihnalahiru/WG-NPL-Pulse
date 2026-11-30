@@ -731,6 +731,7 @@ export interface OfficerEffortSummaryRow {
 }
 
 export const STAFF_FOLLOWUP_NAMES = [
+  'Shadeesha',
   'Manisha',
   'Minula',
   'Gavindi',
