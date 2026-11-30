@@ -283,6 +283,37 @@ export interface ActivePortfolioIDBCache {
   compactLookup: Record<string, CompactContractSnapshot>;
   openingBaseline: OpeningOfficerBaseline | null;
   updatedAt: string;
+  updatedBy?: string;
+  source?: 'local_upload' | 'cloud_sync' | 'backup_restore';
+  monthlySnapshots?: MonthlySnapshot[];
+  staffAssignments?: StaffAssignedContract[];
+  uploadHistory?: FileUploadHistoryEntry[];
+  historicalMonths?: HistoricalMonthDataset[];
+  fbIncentiveReport?: FbIncentiveReportDataset | null;
+}
+
+export function getPayloadTimestampMs(
+  updatedAt?: string | null,
+  aersMeta?: AersMetadata | null,
+): number {
+  const candidates = [
+    updatedAt,
+    aersMeta?.uploadedAt,
+    aersMeta?.printedDateTime,
+    aersMeta?.excelPrintedDateTime,
+  ];
+  for (const raw of candidates) {
+    if (!raw || typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    // Support both ISO-8601 and "YYYY-MM-DD HH:MM:SS"
+    const normalized = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(trimmed)
+      ? trimmed.replace(/\s+/, 'T')
+      : trimmed;
+    const ms = Date.parse(normalized);
+    if (Number.isFinite(ms) && ms > 0) return ms;
+  }
+  return 0;
 }
 
 export async function readActivePortfolioFromIDB(): Promise<ActivePortfolioIDBCache | null> {
@@ -672,12 +703,16 @@ function pickFresherPayload(
 ): LiveCloudPayload | null {
   if (!a) return b;
   if (!b) return a;
-  const ta = Date.parse(a.updatedAt || '');
-  const tb = Date.parse(b.updatedAt || '');
-  if (Number.isFinite(ta) && Number.isFinite(tb)) {
+  const aCount = Array.isArray(a.aersRecords) ? a.aersRecords.length : 0;
+  const bCount = Array.isArray(b.aersRecords) ? b.aersRecords.length : 0;
+  if (aCount > 0 && bCount === 0) return a;
+  if (bCount > 0 && aCount === 0) return b;
+  const ta = getPayloadTimestampMs(a.updatedAt, a.aersMeta);
+  const tb = getPayloadTimestampMs(b.updatedAt, b.aersMeta);
+  if (ta > 0 && tb > 0) {
     return ta >= tb ? a : b;
   }
-  return a;
+  return tb > ta ? b : a;
 }
 
 // Fetch latest shared data for ALL users (Express Server, Browser URL & Installed Windows PC App)
