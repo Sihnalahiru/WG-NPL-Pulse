@@ -581,8 +581,8 @@ function sanitizeStaffAssignments(
 function sanitizeMrpMapWithReport(
   raw: unknown,
   source = 'mrpMap',
-): SanitizeReport<Map<string, MrpEnrichment>> {
-  return runDataSanitizer<Map<string, MrpEnrichment>>(
+): SanitizeReport> {
+  return runDataSanitizer>(
     source,
     raw,
     new Map<string, MrpEnrichment>(),
@@ -884,7 +884,6 @@ function readNullableObjectStorage<T extends object>(key: string): T | null {
   }).data;
 }
 
-// Local isolation boundary so a child panel error NEVER crashes the entire app
 interface SectionSafeBoundaryProps {
   name: string;
   resetKey?: string | number;
@@ -1074,7 +1073,7 @@ export default function App() {
     'office_breakdown' | 'bm_analytics'
   >('office_breakdown');
   const [settingsSubTab, setSettingsSubTab] = useState<'lookup' | 'history' | 'backup'>('lookup');
-  const [mrpMap, setMrpMap] = useState<Map<string, MrpEnrichment>>(() => {
+  const [mrpMap, setMrpMap] = useState>(() => {
     const { found, value } = readJsonStorageSafe(STORAGE_KEYS.MRP_MAP);
     return found
       ? sanitizeMrpMap(value, `localStorage:${STORAGE_KEYS.MRP_MAP}`)
@@ -1202,7 +1201,6 @@ export default function App() {
       silent = true,
       options?: { background?: boolean; onlyIfNewer?: boolean },
     ) => {
-      // Never let window-focus/background polling overwrite an active or just-completed file upload
       if (
         options?.background &&
         (isUploadingRef.current || Date.now() - lastLocalUploadMutationRef.current < 30_000)
@@ -1229,7 +1227,6 @@ export default function App() {
           const incomingUpdatedAt =
             typeof cloud.updatedAt === 'string' ? cloud.updatedAt : '';
 
-          // Skip redundant re-renders during background auto-polling if no new Admin upload occurred
           if (
             options?.onlyIfNewer &&
             incomingUpdatedAt &&
@@ -1280,8 +1277,35 @@ export default function App() {
               string,
               CompactContractSnapshot
             >;
-            setCompactLookup(nextLookup);
           }
+          // Rebuild missing entries from mrpMap if compactLookup wasn't persisted separately
+          if (nextMrpMap.size > 0) {
+            nextMrpMap.forEach((m, k) => {
+              const normK = normalizeContractNo(k);
+              if (!normK) return;
+              const prev = nextLookup[normK];
+              nextLookup[normK] = {
+                c: m.cusName || prev?.c || '',
+                oa: m.opAge ?? prev?.oa ?? 0,
+                ca: m.currentAge ?? prev?.ca ?? 0,
+                od: Math.round(m.opBalDebtor ?? prev?.od ?? 0),
+                cd: Math.round(m.closingDebtor ?? prev?.cd ?? 0),
+                du: Math.round(m.dueBudgetMonth ?? prev?.du ?? 0),
+                co: Math.round(m.totalCollection ?? prev?.co ?? 0),
+                lp: m.lastPayDate || prev?.lp || '',
+                la: Math.round(m.lastPaidAmount ?? prev?.la ?? 0),
+                dp: Math.round(m.actualDpd ?? prev?.dp ?? 0),
+                np: Math.round(m.npl ?? prev?.np ?? 0),
+                ae: prev?.ae ?? 0,
+                te: prev?.te ?? 0,
+                ...(prev?.or ? { or: prev.or } : {}),
+                ...(prev?.ro ? { ro: prev.ro } : {}),
+                ...(prev?.mo ? { mo: prev.mo } : {}),
+                ...(prev?.ot ? { ot: prev.ot } : {}),
+              };
+            });
+          }
+          setCompactLookup(nextLookup);
 
           let nextBaseline: OpeningOfficerBaseline | null = null;
           if (cloud.openingBaseline !== undefined) {
@@ -1397,7 +1421,6 @@ export default function App() {
     [showToast],
   );
 
-  // Initial load + Automatic live polling (every 60s, on window focus, online reconnect, and cross-tab/PWA updates)
   useEffect(() => {
     syncFromLiveCloud(true);
 
@@ -1455,14 +1478,45 @@ export default function App() {
     if (!ghToken && !canSaveServer) return false;
 
     const activeSys = captureSystemActiveDateTime();
+    const effectiveRecords = override?.aersRecords ?? aersRecords;
+    const effectiveMrp = override?.mrpMap ?? mrpMap;
+    const rawLookup =
+      override?.compactLookup !== undefined ? override.compactLookup : compactLookupRef.current;
+
+    // Merge all contracts from effectiveMrp into mergedCompactLookup so Live URL never misses Regular/Below-1 accounts
+    const mergedCompactLookup: Record<string, CompactContractSnapshot> = { ...rawLookup };
+    effectiveMrp.forEach((m, k) => {
+      const normK = normalizeContractNo(k);
+      if (!normK) return;
+      const prev = mergedCompactLookup[normK];
+      mergedCompactLookup[normK] = {
+        c: m.cusName || prev?.c || '',
+        oa: m.opAge ?? prev?.oa ?? 0,
+        ca: m.currentAge ?? prev?.ca ?? 0,
+        od: Math.round(m.opBalDebtor ?? prev?.od ?? 0),
+        cd: Math.round(m.closingDebtor ?? prev?.cd ?? 0),
+        du: Math.round(m.dueBudgetMonth ?? prev?.du ?? 0),
+        co: Math.round(m.totalCollection ?? prev?.co ?? 0),
+        lp: m.lastPayDate || prev?.lp || '',
+        la: Math.round(m.lastPaidAmount ?? prev?.la ?? 0),
+        dp: Math.round(m.actualDpd ?? prev?.dp ?? 0),
+        np: Math.round(m.npl ?? prev?.np ?? 0),
+        ae: prev?.ae ?? 0,
+        te: prev?.te ?? 0,
+        ...(prev?.or ? { or: prev.or } : {}),
+        ...(prev?.ro ? { ro: prev.ro } : {}),
+        ...(prev?.mo ? { mo: prev.mo } : {}),
+        ...(prev?.ot ? { ot: prev.ot } : {}),
+      };
+    });
+
     const payload = {
       updatedAt: activeSys.isoTimestamp,
       updatedBy: 'Admin',
-      aersRecords: override?.aersRecords ?? aersRecords,
+      aersRecords: effectiveRecords,
       aersMeta: override?.aersMeta !== undefined ? override.aersMeta : aersMeta,
-      mrpMap: Object.fromEntries(override?.mrpMap ?? mrpMap),
-      compactLookup:
-        override?.compactLookup !== undefined ? override.compactLookup : compactLookup,
+      mrpMap: Object.fromEntries(effectiveMrp),
+      compactLookup: mergedCompactLookup,
       openingBaseline:
         override?.openingBaseline !== undefined
           ? override.openingBaseline
@@ -1521,7 +1575,6 @@ export default function App() {
 
   useEffect(() => {
     try {
-      // Keep heavy AERS & MRP tables out of 5MB localStorage to prevent silent QuotaExceededError
       localStorage.removeItem(STORAGE_KEYS.AERS_MASTER);
       localStorage.removeItem(STORAGE_KEYS.MRP_MAP);
       if (aersMeta) {
@@ -1623,7 +1676,6 @@ export default function App() {
     }
   }, [weeklyBackupSchedule]);
 
-  // Recurring weekly automated JSON backup check — prompts Admin when scheduled weekly slot is due
   useEffect(() => {
     if (!isAdmin || !weeklyBackupSchedule.enabled) return;
 
@@ -1915,7 +1967,6 @@ export default function App() {
 
     lastLocalUploadMutationRef.current = Date.now();
 
-    // Always capture exact active system date & time at upload moment
     const activeSys = captureSystemActiveDateTime();
     lastCloudUpdatedAtRef.current = activeSys.isoTimestamp;
 
@@ -1934,7 +1985,6 @@ export default function App() {
     );
     const cleanParsedRecords = sanitizedAersReport.data;
 
-    // Replace completely with newly uploaded file's MRP & compact lookup (never carry stale previous-day contracts)
     const effectiveMrpMap = parsed.mrpMap
       ? sanitizeMrpMap(parsed.mrpMap, `upload:${stampedMeta.fileName || 'aers'}:mrp`)
       : new Map<string, MrpEnrichment>();
@@ -1956,7 +2006,6 @@ export default function App() {
         : {};
     setCompactLookup(nextCompactLookup);
 
-    // Purge previous heavy localStorage entries and replace IndexedDB active portfolio cleanly
     try {
       localStorage.removeItem(STORAGE_KEYS.AERS_MASTER);
       localStorage.removeItem(STORAGE_KEYS.MRP_MAP);
@@ -1983,44 +2032,58 @@ export default function App() {
       const snap = nextCompactLookup[k];
       const mrpEntry = effectiveMrpMap.get(k);
       if (!rec && !snap && !mrpEntry) return a;
+      const opDeb =
+        Number(
+          mrpEntry?.opBalDebtor ??
+            rec?.opBalDebtor ??
+            snap?.od ??
+            a.assignedOpDebtor ??
+            a.assignedDebtor,
+        ) || 0;
+      const closeDeb =
+        Number(mrpEntry?.closingDebtor ?? rec?.closingDebtor ?? snap?.cd ?? a.assignedDebtor) || 0;
+      const estPay = opDeb > closeDeb ? opDeb - closeDeb : 0;
+      const explicitColl =
+        Number(mrpEntry?.totalCollection ?? rec?.totalCollection ?? snap?.co ?? 0) || 0;
+
       return {
         ...a,
         assignedOpAge:
-          Number(rec?.opAge ?? snap?.oa ?? mrpEntry?.opAge ?? a.assignedOpAge) || a.assignedOpAge,
-        assignedOpDebtor:
-          Number(
-            rec?.opBalDebtor ??
-              snap?.od ??
-              mrpEntry?.opBalDebtor ??
-              a.assignedOpDebtor ??
-              a.assignedDebtor,
-          ) || 0,
-        assignedDebtor:
-          Number(rec?.closingDebtor ?? snap?.cd ?? mrpEntry?.closingDebtor ?? a.assignedDebtor) || 0,
+          Number(mrpEntry?.opAge ?? rec?.opAge ?? snap?.oa ?? a.assignedOpAge) || a.assignedOpAge,
+        assignedOpDebtor: opDeb,
+        assignedDebtor: closeDeb,
         assignedOpNpl:
-          Number(rec?.opNpl ?? snap?.on ?? mrpEntry?.opNpl ?? a.assignedOpNpl ?? a.assignedNpl) || 0,
-        assignedNpl: Number(rec?.npl ?? snap?.np ?? mrpEntry?.npl ?? a.assignedNpl) || 0,
+          Number(mrpEntry?.opNpl ?? rec?.opNpl ?? snap?.on ?? a.assignedOpNpl ?? a.assignedNpl) || 0,
+        assignedNpl: Number(mrpEntry?.npl ?? rec?.npl ?? snap?.np ?? a.assignedNpl) || 0,
         assignedDue:
           Number(
-            rec?.currentMonthDue ||
+            mrpEntry?.dueBudgetMonth ||
+              rec?.currentMonthDue ||
               rec?.dueBudgetMonth ||
               snap?.du ||
-              mrpEntry?.dueBudgetMonth ||
               a.assignedDue,
           ) || 0,
-        assignedCollection:
-          Number(rec?.totalCollection ?? snap?.co ?? mrpEntry?.totalCollection ?? a.assignedCollection) || 0,
+        assignedCollection: explicitColl > 0 ? explicitColl : estPay || a.assignedCollection,
         assignedCusName:
-          (rec?.cusName || snap?.c || mrpEntry?.cusName || a.assignedCusName || '').trim() || undefined,
-        assignedCurrentAge:
-          Number(rec?.currentAge ?? snap?.ca ?? mrpEntry?.currentAge ?? a.assignedCurrentAge) || 0,
-        assignedActualDpd:
-          Number(rec?.actualDpd ?? snap?.dp ?? mrpEntry?.actualDpd ?? a.assignedActualDpd) || 0,
-        assignedLastPayDate:
-          (rec?.lastPayDate || snap?.lp || mrpEntry?.lastPayDate || a.assignedLastPayDate || '').trim() ||
+          (mrpEntry?.cusName || rec?.cusName || snap?.c || a.assignedCusName || '').trim() ||
           undefined,
+        assignedCurrentAge:
+          Number(mrpEntry?.currentAge ?? rec?.currentAge ?? snap?.ca ?? a.assignedCurrentAge) || 0,
+        assignedActualDpd:
+          Number(mrpEntry?.actualDpd ?? rec?.actualDpd ?? snap?.dp ?? a.assignedActualDpd) || 0,
+        assignedLastPayDate:
+          (
+            mrpEntry?.lastPayDate ||
+            rec?.lastPayDate ||
+            snap?.lp ||
+            a.assignedLastPayDate ||
+            ''
+          ).trim() || undefined,
         assignedLastPaidAmount:
-          Number(rec?.lastPaidAmount ?? snap?.la ?? mrpEntry?.lastPaidAmount ?? a.assignedLastPaidAmount) || 0,
+          Number(mrpEntry?.lastPaidAmount ?? rec?.lastPaidAmount ?? snap?.la ?? 0) ||
+          estPay ||
+          a.assignedLastPaidAmount ||
+          0,
         assignedAssignEfforts:
           Number(rec?.assignOfficerEfforts ?? snap?.ae ?? a.assignedAssignEfforts) || 0,
         assignedTotalEfforts:
@@ -2036,8 +2099,6 @@ export default function App() {
     setAersMeta(stampedMeta);
     setAnimKey((k) => k + 1);
 
-    // Daily-keyed snapshot: same-day hourly uploads overwrite today's snapshot in place;
-    // keep only the latest 45 lightweight daily summary rows (no multi-MB file accumulation).
     const baseDailySnapshot = buildDailyAersSnapshot(
       cleanParsedRecords,
       stampedMeta,
@@ -2109,7 +2170,6 @@ export default function App() {
       uploadedBy: 'Admin',
     };
 
-    // Keep only the current active file record so daily/hourly uploads never stack old files
     const optimisticHistory = [baseHistoryEntry];
     setUploadHistory(optimisticHistory);
 
@@ -2165,7 +2225,6 @@ export default function App() {
     lastLocalUploadMutationRef.current = Date.now();
     setIsUploadingAers(true);
     try {
-      // Allow UI spinner frame to render before synchronous XLSX workbook parse
       await new Promise((resolve) => setTimeout(resolve, 25));
       const buffer = await file.arrayBuffer();
       const parsed = parseAersWorkbook(buffer, file.name);
@@ -2947,7 +3006,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#f7f6f4] dark:bg-[#0f1115] text-zinc-900 dark:text-zinc-100">
-      {/* Sticky Commercial Credit Corporate Header (Compact on Mobile, Full Enterprise Bar on Web) */}
+      {/* Sticky Commercial Credit Corporate Header */}
       <header className="sticky top-0 z-30 min-h-14 md:h-16 pt-safe bg-white/94 dark:bg-[#16181e]/94 backdrop-blur-xl border-b border-zinc-200/90 dark:border-zinc-800/90 px-3 sm:px-5 md:px-6 flex items-center justify-between gap-2 sm:gap-3 shrink-0 shadow-xs">
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
           <div className="relative flex items-center justify-center px-1.5 sm:px-2 py-1 sm:py-1.5 rounded-xl bg-white shadow-xs border border-zinc-200/90 dark:border-zinc-700 shrink-0">
@@ -2973,7 +3032,6 @@ export default function App() {
                 {breadcrumbLabel[activeNav]}
               </span>
             </div>
-            {/* Mobile shows active section breadcrumb cleanly; desktop shows brand subtitle */}
             <span className="md:hidden text-[11px] font-semibold text-red-700 dark:text-red-400 truncate block leading-tight">
               {breadcrumbLabel[activeNav]}
             </span>
@@ -2983,7 +3041,7 @@ export default function App() {
           </div>
         </div>
 
-        {/* Mobile Compact Header Actions (3 ergonomic >=40px touch buttons) */}
+        {/* Mobile Compact Header Actions */}
         <div className="flex md:hidden items-center gap-1.5 shrink-0" data-snapshot-ignore="true">
           <button
             type="button"
@@ -3024,7 +3082,6 @@ export default function App() {
 
         {/* Desktop / Web Full Right Utility Zone */}
         <div className="hidden md:flex items-center gap-1.5 lg:gap-2 shrink-0" data-snapshot-ignore="true">
-
           <button
             type="button"
             onClick={() =>
@@ -3143,7 +3200,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Sub-Header Live Strategy Strip (Single-Line Swipeable on Mobile, Full Toolbar on Web) */}
+      {/* Sub-Header Live Strategy Strip */}
       <div className="bg-white/75 dark:bg-zinc-900/50 border-b border-zinc-200/80 dark:border-zinc-800/80 px-3 sm:px-6 py-2">
         <div className="max-w-[1600px] mx-auto flex items-center justify-between gap-3 text-[11px] sm:text-xs">
           <div className="flex items-center gap-x-2.5 sm:gap-x-3 overflow-x-auto no-scrollbar whitespace-nowrap text-zinc-600 dark:text-zinc-400 tabular-nums py-0.5">
@@ -3214,7 +3271,7 @@ export default function App() {
         </div>
       </div>
 
-      {/* Live Scrolling Recovery Ticker (Commercial Credit Charcoal + Crimson) */}
+      {/* Live Scrolling Recovery Ticker */}
       <div className="bg-zinc-900 text-zinc-100 border-b border-red-900/60 overflow-hidden py-2 text-xs font-mono relative">
         <div className="absolute left-0 top-0 bottom-0 z-10 w-12 bg-gradient-to-r from-zinc-900 to-transparent pointer-events-none" />
         <div className="absolute right-0 top-0 bottom-0 z-10 w-12 bg-gradient-to-l from-zinc-900 to-transparent pointer-events-none" />
@@ -3883,7 +3940,7 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Mobile Native Bottom Tab Bar + Slide-Up Modules & Quick Controls Sheet */}
+      {/* Mobile Navigation */}
       <MobileNavigationShell
         activeNav={activeNav}
         onSelectNav={setActiveNav}
@@ -3923,7 +3980,7 @@ export default function App() {
         }}
       />
 
-      {/* Desktop / Web Bottom Floating Glass Menu Dock (Commercial Credit Crimson + Obsidian) */}
+      {/* Desktop Bottom Floating Glass Menu Dock */}
       <nav
         aria-label="Primary Floating Glass Bottom Menu"
         data-snapshot-ignore="true"
@@ -4017,7 +4074,7 @@ export default function App() {
         </div>
       </nav>
 
-      {/* Universal Snapshot & Export Engine (Hover Quick Bar + Pick Section + Freeform Crop + PNG/PDF/XLSX) */}
+      {/* Universal Snapshot & Export Engine */}
       <UniversalSnapshotManager
         mode={snapshotMode}
         hoverQuickBarEnabled={hoverSnapEnabled}
@@ -4051,7 +4108,7 @@ export default function App() {
           setAdminToken(token);
           showToast(
             'Admin Mode Unlocked',
-            'You can now upload daily AERS reports, manage Assign User rosters, and publish live updates to everyone.',
+            'You can now upload daily AERS/MRP reports, manage Assign User rosters, and publish live updates to everyone.',
             'success',
           );
         }}
