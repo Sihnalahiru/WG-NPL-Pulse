@@ -2,6 +2,7 @@ import type {
   AersMetadata,
   AersRecord,
   CompactContractSnapshot,
+  FbIncentiveReportDataset,
   FileUploadHistoryEntry,
   HistoricalMonthDataset,
   MonthlySnapshot,
@@ -394,6 +395,7 @@ export interface LiveCloudPayload {
   staffAssignments?: StaffAssignedContract[];
   uploadHistory?: FileUploadHistoryEntry[];
   historicalMonths?: HistoricalMonthDataset[];
+  fbIncentiveReport?: FbIncentiveReportDataset | null;
 }
 
 export interface ServerGithubStatus {
@@ -788,6 +790,7 @@ function compactPayloadForCloud(payload: LiveCloudPayload): LiveCloudPayload {
       impairmentStage: v.impairmentStage || '',
       recoveryAttention: v.recoveryAttention || '',
       notPaidSummary: v.notPaidSummary || '',
+      ...(v.lastPayDate ? { lastPayDate: v.lastPayDate } : {}),
       ...(v.borderNpl ? { borderNpl: true } : {}),
       ...(v.borderNplLabel ? { borderNplLabel: v.borderNplLabel } : {}),
       paymentPattern: Array.isArray(v.paymentPattern) ? v.paymentPattern : [],

@@ -66,6 +66,8 @@ import type {
   AersRecord,
   BackupPayload,
   CompactContractSnapshot,
+  FbIncentiveColumnMapping,
+  FbIncentiveReportDataset,
   FileUploadHistoryEntry,
   HistoricalMonthDataset,
   MonthlySnapshot,
@@ -126,6 +128,7 @@ const STORAGE_KEYS = {
   STAFF_ASSIGNMENTS: 'wg_v2_staff_assignments',
   UPLOAD_HISTORY: 'wg_v2_upload_history',
   HISTORICAL_MONTHS: 'wg_v2_historical_months',
+  FB_INCENTIVE: 'wg_v2_fb_incentive',
   WEEKLY_BACKUP: 'wg_v2_weekly_backup_schedule',
   NOTIF_PREFS: 'wg_v2_notification_prefs',
   THEME: 'wg_v2_theme',
@@ -1041,6 +1044,14 @@ export default function App() {
     return found && Array.isArray(value) ? (value as HistoricalMonthDataset[]) : [];
   });
 
+  const [fbIncentiveReport, setFbIncentiveReport] =
+    useState<FbIncentiveReportDataset | null>(() => {
+      const { found, value } = readJsonStorageSafe(STORAGE_KEYS.FB_INCENTIVE);
+      return found && isPlainObject(value) && Array.isArray(value.sheets)
+        ? (value as unknown as FbIncentiveReportDataset)
+        : null;
+    });
+
   const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences>(() =>
     readObjectStorage<NotificationPreferences>(STORAGE_KEYS.NOTIF_PREFS, {
       enabled: true,
@@ -1318,6 +1329,18 @@ export default function App() {
             setUploadedHistoricalMonths(cloud.historicalMonths);
           }
 
+          if (cloud.fbIncentiveReport !== undefined) {
+            if (
+              cloud.fbIncentiveReport &&
+              isPlainObject(cloud.fbIncentiveReport) &&
+              Array.isArray(cloud.fbIncentiveReport.sheets)
+            ) {
+              setFbIncentiveReport(cloud.fbIncentiveReport);
+            } else if (cloud.fbIncentiveReport === null) {
+              setFbIncentiveReport(null);
+            }
+          }
+
           setAnimKey((k) => k + 1);
           const isLiveBackgroundPush = Boolean(options?.background && wasAlreadySynced);
           if (!silent || isLiveBackgroundPush || totalDropped > 0) {
@@ -1422,6 +1445,7 @@ export default function App() {
     staffAssignments?: StaffAssignedContract[];
     uploadHistory?: FileUploadHistoryEntry[];
     historicalMonths?: HistoricalMonthDataset[];
+    fbIncentiveReport?: FbIncentiveReportDataset | null;
   }) => {
     const ghToken = (await hydratePermanentGithubToken()).trim();
     const onGithubPages =
@@ -1448,6 +1472,10 @@ export default function App() {
       staffAssignments: override?.staffAssignments ?? staffAssignmentsRef.current,
       uploadHistory: override?.uploadHistory ?? uploadHistory,
       historicalMonths: override?.historicalMonths ?? uploadedHistoricalMonths,
+      fbIncentiveReport:
+        override?.fbIncentiveReport !== undefined
+          ? override.fbIncentiveReport
+          : fbIncentiveReport,
     };
 
     const result = await publishLiveCloudData(
@@ -1557,6 +1585,21 @@ export default function App() {
       // Ignore
     }
   }, [uploadedHistoricalMonths]);
+
+  useEffect(() => {
+    try {
+      if (fbIncentiveReport) {
+        localStorage.setItem(
+          STORAGE_KEYS.FB_INCENTIVE,
+          JSON.stringify(fbIncentiveReport),
+        );
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.FB_INCENTIVE);
+      }
+    } catch {
+      // Ignore
+    }
+  }, [fbIncentiveReport]);
 
   useEffect(() => {
     try {
@@ -1938,38 +1981,46 @@ export default function App() {
       const k = normalizeContractNo(a.contractNo);
       const rec = aersByNo.get(k);
       const snap = nextCompactLookup[k];
-      if (!rec && !snap) return a;
+      const mrpEntry = effectiveMrpMap.get(k);
+      if (!rec && !snap && !mrpEntry) return a;
       return {
         ...a,
         assignedOpAge:
-          Number(rec?.opAge ?? snap?.oa ?? a.assignedOpAge) || a.assignedOpAge,
+          Number(rec?.opAge ?? snap?.oa ?? mrpEntry?.opAge ?? a.assignedOpAge) || a.assignedOpAge,
         assignedOpDebtor:
-          Number(rec?.opBalDebtor ?? snap?.od ?? a.assignedOpDebtor ?? a.assignedDebtor) || 0,
+          Number(
+            rec?.opBalDebtor ??
+              snap?.od ??
+              mrpEntry?.opBalDebtor ??
+              a.assignedOpDebtor ??
+              a.assignedDebtor,
+          ) || 0,
         assignedDebtor:
-          Number(rec?.closingDebtor ?? snap?.cd ?? a.assignedDebtor) || 0,
+          Number(rec?.closingDebtor ?? snap?.cd ?? mrpEntry?.closingDebtor ?? a.assignedDebtor) || 0,
         assignedOpNpl:
-          Number(rec?.opNpl ?? snap?.on ?? a.assignedOpNpl ?? a.assignedNpl) || 0,
-        assignedNpl: Number(rec?.npl ?? snap?.np ?? a.assignedNpl) || 0,
+          Number(rec?.opNpl ?? snap?.on ?? mrpEntry?.opNpl ?? a.assignedOpNpl ?? a.assignedNpl) || 0,
+        assignedNpl: Number(rec?.npl ?? snap?.np ?? mrpEntry?.npl ?? a.assignedNpl) || 0,
         assignedDue:
           Number(
             rec?.currentMonthDue ||
               rec?.dueBudgetMonth ||
               snap?.du ||
+              mrpEntry?.dueBudgetMonth ||
               a.assignedDue,
           ) || 0,
         assignedCollection:
-          Number(rec?.totalCollection ?? snap?.co ?? a.assignedCollection) || 0,
+          Number(rec?.totalCollection ?? snap?.co ?? mrpEntry?.totalCollection ?? a.assignedCollection) || 0,
         assignedCusName:
-          (rec?.cusName || snap?.c || a.assignedCusName || '').trim() || undefined,
+          (rec?.cusName || snap?.c || mrpEntry?.cusName || a.assignedCusName || '').trim() || undefined,
         assignedCurrentAge:
-          Number(rec?.currentAge ?? snap?.ca ?? a.assignedCurrentAge) || 0,
+          Number(rec?.currentAge ?? snap?.ca ?? mrpEntry?.currentAge ?? a.assignedCurrentAge) || 0,
         assignedActualDpd:
-          Number(rec?.actualDpd ?? snap?.dp ?? a.assignedActualDpd) || 0,
+          Number(rec?.actualDpd ?? snap?.dp ?? mrpEntry?.actualDpd ?? a.assignedActualDpd) || 0,
         assignedLastPayDate:
-          (rec?.lastPayDate || snap?.lp || a.assignedLastPayDate || '').trim() ||
+          (rec?.lastPayDate || snap?.lp || mrpEntry?.lastPayDate || a.assignedLastPayDate || '').trim() ||
           undefined,
         assignedLastPaidAmount:
-          Number(rec?.lastPaidAmount ?? snap?.la ?? a.assignedLastPaidAmount) || 0,
+          Number(rec?.lastPaidAmount ?? snap?.la ?? mrpEntry?.lastPaidAmount ?? a.assignedLastPaidAmount) || 0,
         assignedAssignEfforts:
           Number(rec?.assignOfficerEfforts ?? snap?.ae ?? a.assignedAssignEfforts) || 0,
         assignedTotalEfforts:
@@ -2345,6 +2396,7 @@ export default function App() {
       staffAssignments,
       uploadHistory,
       historicalMonths: uploadedHistoricalMonths,
+      fbIncentiveReport,
       weeklyBackupSchedule: updatedSchedule,
       notificationPrefs: notifPrefs,
     };
@@ -2476,6 +2528,18 @@ export default function App() {
         setUploadedHistoricalMonths(parsed.historicalMonths);
       }
 
+      if (parsed.fbIncentiveReport !== undefined) {
+        if (
+          parsed.fbIncentiveReport &&
+          isPlainObject(parsed.fbIncentiveReport) &&
+          Array.isArray(parsed.fbIncentiveReport.sheets)
+        ) {
+          setFbIncentiveReport(parsed.fbIncentiveReport);
+        } else if (parsed.fbIncentiveReport === null) {
+          setFbIncentiveReport(null);
+        }
+      }
+
       if (isPlainObject(parsed.notificationPrefs)) {
         setNotifPrefs({
           enabled: Boolean(parsed.notificationPrefs.enabled),
@@ -2538,6 +2602,10 @@ export default function App() {
             monthlySnapshots: nextSnapshots,
             staffAssignments: nextStaff,
             uploadHistory: nextHistory,
+            fbIncentiveReport:
+              parsed.fbIncentiveReport !== undefined
+                ? parsed.fbIncentiveReport
+                : fbIncentiveReport,
           });
           if (published) {
             cloudNote = ' · Auto-Published LIVE!';
@@ -2664,6 +2732,56 @@ export default function App() {
     );
   };
 
+  const handleUploadFbReport = async (report: FbIncentiveReportDataset) => {
+    setFbIncentiveReport(report);
+    try {
+      const published = await pushToLiveCloudIfConfigured({
+        fbIncentiveReport: report,
+      });
+      showToast(
+        'FB Incentive Report Loaded',
+        `Replaced with ${report.fileName} (${report.sheets.length} sheet${report.sheets.length === 1 ? '' : 's'})${
+          published ? ' · Published LIVE' : ''
+        }.`,
+        'success',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sync failed';
+      showToast(
+        'FB Incentive Loaded Locally',
+        `Loaded ${report.fileName}, but cloud publish failed: ${msg}`,
+        'info',
+      );
+    }
+  };
+
+  const handleUpdateFbCustomMapping = (
+    sheetName: string,
+    mapping: FbIncentiveColumnMapping,
+  ) => {
+    if (!fbIncentiveReport) return;
+    const nextReport: FbIncentiveReportDataset = {
+      ...fbIncentiveReport,
+      customMappings: {
+        ...(fbIncentiveReport.customMappings || {}),
+        [sheetName]: mapping,
+      },
+    };
+    setFbIncentiveReport(nextReport);
+    pushToLiveCloudIfConfigured({ fbIncentiveReport: nextReport }).catch(() => {});
+  };
+
+  const handleClearFbReport = async () => {
+    setFbIncentiveReport(null);
+    localStorage.removeItem(STORAGE_KEYS.FB_INCENTIVE);
+    await pushToLiveCloudIfConfigured({ fbIncentiveReport: null }).catch(() => {});
+    showToast(
+      'FB Incentive Report Cleared',
+      'Removed uploaded FB Incentive report.',
+      'info',
+    );
+  };
+
   const handleAuthorizedReset = async () => {
     if (!adminToken) {
       throw new Error('Admin login is required to reset the application.');
@@ -2677,6 +2795,7 @@ export default function App() {
     setStaffAssignments([]);
     setUploadHistory([]);
     setUploadedHistoricalMonths([]);
+    setFbIncentiveReport(null);
     setSelectedOfficer('ALL');
     clearActivePortfolioIDB().catch(() => {});
     writeCompactLookupToIDB({}).catch(() => {});
@@ -2689,6 +2808,7 @@ export default function App() {
     localStorage.removeItem(STORAGE_KEYS.STAFF_ASSIGNMENTS);
     localStorage.removeItem(STORAGE_KEYS.UPLOAD_HISTORY);
     localStorage.removeItem(STORAGE_KEYS.HISTORICAL_MONTHS);
+    localStorage.removeItem(STORAGE_KEYS.FB_INCENTIVE);
 
     await pushToLiveCloudIfConfigured({
       aersRecords: [],
@@ -2700,6 +2820,7 @@ export default function App() {
       staffAssignments: [],
       uploadHistory: [],
       historicalMonths: [],
+      fbIncentiveReport: null,
     }).catch(() => {});
 
     showToast(
@@ -3498,6 +3619,12 @@ export default function App() {
               <FbIncentivePanel
                 aersRecords={visibleAersRecords}
                 aersMeta={aersMeta}
+                fbReport={fbIncentiveReport}
+                isAdmin={isAdmin}
+                isDark={isDark}
+                onUploadFbReport={handleUploadFbReport}
+                onUpdateCustomMapping={handleUpdateFbCustomMapping}
+                onClearFbReport={handleClearFbReport}
               />
             </SectionSafeBoundary>
           )}

@@ -484,7 +484,7 @@ export function StaffFollowUpMonitorPanel({
       const paidCount = items.filter((i) => i.isPaid).length;
       const pendingCount = assignedCount - paidCount;
       const paymentHitPct =
-        assignedCount > 0 ? Math.round((paidCount / assignedCount) * 100) : 0;
+        assignedCount > 0 ? Math.round((paidCount / assignedCount) * 1000) / 10 : 0;
 
       const totalDue = items.reduce((s, i) => s + i.currentMonthDue, 0);
       const totalCollection = items.reduce((s, i) => s + i.totalCollection, 0);
@@ -642,7 +642,7 @@ export function StaffFollowUpMonitorPanel({
       assigned,
       paid,
       pending,
-      paymentHitPct: assigned > 0 ? Math.round((paid / assigned) * 100) : 0,
+      paymentHitPct: assigned > 0 ? Math.round((paid / assigned) * 1000) / 10 : 0,
       totalDue,
       totalCollection,
       totalPendingDue,
@@ -1592,7 +1592,7 @@ export function StaffFollowUpMonitorPanel({
                 Assign User Performance Cards ({formatMonthLabel(selectedMonth)})
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Click any user card to open their contract-wise popup table (DPD / Debtor, Call / Effort Status, Arrears Age Reducing vs Worsening).
+                Paid ratio is calculated from Column L (LAST PAYMENT DATE) in {formatMonthLabel(selectedMonth)}. Click any card for contract-wise details.
               </p>
             </div>
           </div>
@@ -1667,8 +1667,8 @@ export function StaffFollowUpMonitorPanel({
                   <>
                     <div className="space-y-1">
                       <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-                          {staff.paidCount} Paid
+                        <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                          {staff.paidCount} Paid ({staff.paymentHitPct}%)
                         </span>
                         <span className="text-amber-700 dark:text-amber-400 font-medium">
                           {staff.pendingCount} Pending
@@ -2040,15 +2040,18 @@ export function StaffFollowUpMonitorPanel({
                             {item.isPaid ? (
                               <span className="inline-flex items-center gap-0.5 text-emerald-700 dark:text-emerald-400 font-semibold">
                                 <CheckCircle2 className="w-3 h-3" />
-                                Paid {formatCompactRs(item.totalCollection)} / Due {formatCompactRs(item.currentMonthDue)}
+                                Paid ({item.lastPayDate || formatMonthLabel(selectedMonth)})
+                                {item.totalCollection > 0
+                                  ? ` · Coll ${formatCompactRs(item.totalCollection)}`
+                                  : ''}
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-400 font-semibold">
                                 <Clock className="w-3 h-3" />
-                                Pending {formatCompactRs(item.pendingDue)}
+                                Pending{item.currentMonthDue > 0 ? ` ${formatCompactRs(item.pendingDue)}` : ''}
                               </span>
                             )}
-                            {item.lastPayDate && (
+                            {!item.isPaid && item.lastPayDate && (
                               <span className="text-slate-500 dark:text-slate-400">
                                 · Last Pay: {item.lastPayDate}
                               </span>

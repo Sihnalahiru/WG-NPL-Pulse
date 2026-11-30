@@ -768,7 +768,7 @@ export function normalizeDateToIso(val: unknown): string {
       return `${parsed.y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
     }
   }
-  const str = String(val).trim();
+  const str = String(val).replace(/\u00A0/g, ' ').trim();
   if (!str || str === '-' || str.toLowerCase() === 'null' || str.toLowerCase() === 'n/a') {
     return '';
   }
@@ -779,12 +779,26 @@ export function normalizeDateToIso(val: unknown): string {
     return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
   }
 
-  // D-MMM-YY or DD-MMM-YYYY (e.g. "4-Oct-25", "20-Nov-26", "04-Oct-2025", "20 Nov 26")
+  // D-MMM-YY or DD-MMM-YYYY (e.g. "4-Oct-25", "29-Nov-26", "04-Oct-2025", "20 Nov 26")
   const mmmMatch = str.match(/^(\d{1,2})[-\s/]([A-Za-z]{3,9})[-\s/,]*(\d{2,4})/);
   if (mmmMatch) {
     const day = Number(mmmMatch[1]);
     const monthNum = MONTH_NAME_MAP[mmmMatch[2].toLowerCase()];
     let yearNum = Number(mmmMatch[3]);
+    if (yearNum < 100) {
+      yearNum = yearNum < 80 ? 2000 + yearNum : 1900 + yearNum;
+    }
+    if (monthNum && day >= 1 && day <= 31 && yearNum >= 1900) {
+      return `${yearNum}-${String(monthNum).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+
+  // MMM-DD-YY or MMM DD, YYYY (e.g. "Nov 29, 2026", "Nov-29-26")
+  const mdyTextMatch = str.match(/^([A-Za-z]{3,9})[-\s/]+(\d{1,2})[-\s/,]*(\d{2,4})/);
+  if (mdyTextMatch) {
+    const monthNum = MONTH_NAME_MAP[mdyTextMatch[1].toLowerCase()];
+    const day = Number(mdyTextMatch[2]);
+    let yearNum = Number(mdyTextMatch[3]);
     if (yearNum < 100) {
       yearNum = yearNum < 80 ? 2000 + yearNum : 1900 + yearNum;
     }
@@ -857,7 +871,8 @@ export function isContractPaidInMonth(params: {
   } = params;
 
   const iso = normalizeDateToIso(lastPayDate);
-  if (iso && /^\d{4}-\d{2}/.test(iso) && iso.slice(0, 7) === selectedMonth) {
+  const hasExplicitMonth = Boolean(iso && /^\d{4}-\d{2}/.test(iso));
+  if (hasExplicitMonth && iso.slice(0, 7) === selectedMonth) {
     return true;
   }
 
@@ -869,14 +884,15 @@ export function isContractPaidInMonth(params: {
     if (slotMatch) return true;
   }
 
-  // Fallback for the active report month: AERS TOTAL_COLLECTION reflects current month receipts
+  // If LAST PAYMENT DATE is explicitly from a different month (e.g. Oct while viewing Nov), do not override with collection
+  if (hasExplicitMonth) {
+    return false;
+  }
+
+  // Fallback for the active report month only when LAST PAYMENT DATE is missing/unpopulated
   const isReportMonth = !activeReportMonth || activeReportMonth === selectedMonth;
-  if (isReportMonth) {
-    if (totalCollection > 0) return true;
-    // Only trust lastPaidAmount alone if lastPayDate isn't explicitly from an older month
-    if (lastPaidAmount > 0 && (!iso || !/^\d{4}-\d{2}/.test(iso))) {
-      return true;
-    }
+  if (isReportMonth && (totalCollection > 0 || lastPaidAmount > 0)) {
+    return true;
   }
 
   return false;
@@ -1013,9 +1029,9 @@ function parseAersRows(
   if (headerRowIdx >= 0) {
     rawHeaders = (rows[headerRowIdx] || []).map((h) =>
       String(h ?? '')
+        .replace(/[\s\u00A0\r\n]+/g, ' ')
         .trim()
-        .toLowerCase()
-        .replace(/\s+/g, ' '),
+        .toLowerCase(),
     );
   } else {
     const firstRow = rows[0] || [];
@@ -1041,6 +1057,8 @@ function parseAersRows(
     }
     return '';
   };
+
+  const lastPayRegexIdx = rawHeaders.findIndex((h) => /^last\s*pay(ment)?\s*date/.test(h));
 
   const recordsByContract = new Map<string, AersRecord>();
   for (let r = dataStartIdx; r < rows.length; r++) {
@@ -1113,7 +1131,14 @@ function parseAersRows(
       npl: parseNumeric(getCell(row, 'npl')),
       nextDueDate: parseExcelDate(getCell(row, 'next_due_date', 'next due date')),
       lastPayDate: parseExcelDate(
-        getCell(row, 'last_pay_date', 'last pay date', 'last payment date', 'last_payment_date'),
+        getCell(
+          row,
+          'last_pay_date',
+          'last pay date',
+          'last payment date',
+          'last_payment_date',
+          'last paid date',
+        ) || (lastPayRegexIdx >= 0 && lastPayRegexIdx < row.length ? row[lastPayRegexIdx] : ''),
       ),
       lastPaidAmount: parseNumeric(getCell(row, 'last_paid_amount', 'last paid amount')),
       contractStatus: String(getCell(row, 'contract_status', 'contract status') ?? '').trim(),
@@ -1307,13 +1332,21 @@ function parseMrpSheet(rows: unknown[][]): {
 
   rawHeaderCells.forEach((cell, idx) => {
     const norm = String(cell ?? '')
+      .replace(/[\s\u00A0\r\n]+/g, ' ')
       .trim()
-      .toLowerCase()
-      .replace(/\s+/g, ' ');
+      .toLowerCase();
     if (norm) headerIndex.set(norm, idx);
     const slot = matchPaymentMonthSlot(cell);
     if (slot) paymentColMap.set(idx, slot);
   });
+
+  let mrpLastPayRegexIdx = -1;
+  for (const [h, idx] of headerIndex.entries()) {
+    if (/^last\s*pay(ment)?\s*date/.test(h)) {
+      mrpLastPayRegexIdx = idx;
+      break;
+    }
+  }
 
   const getCellRaw = (row: unknown[], ...keys: string[]): unknown => {
     for (const k of keys) {
@@ -1402,13 +1435,15 @@ function parseMrpSheet(rows: unknown[][]): {
       !['no', '0', 'false', '-', 'n', 'regular', 'performing'].includes(borderNorm);
     const borderFlagFromCategory = nplCategory.toLowerCase().includes('border');
 
-    const rawLastPay = getCellRaw(
-      row,
-      'last payment date',
-      'last pay date',
-      'last_pay_date',
-      'last_payment_date',
-    );
+    const rawLastPay =
+      getCellRaw(
+        row,
+        'last payment date',
+        'last pay date',
+        'last_pay_date',
+        'last_payment_date',
+        'last paid date',
+      ) || (mrpLastPayRegexIdx >= 0 && mrpLastPayRegexIdx < row.length ? row[mrpLastPayRegexIdx] : '');
     const lastPayIso = rawLastPay !== '' ? normalizeDateToIso(rawLastPay) : '';
     const rawCurrentAge = getCellRaw(row, 'current age', 'current_age');
     const rawOpAge = getCellRaw(row, 'op age', 'op_age', 'opening age');
@@ -2435,6 +2470,7 @@ function applyStrictNplUniverseFilter(
   watchlistImports?: Sheet2WatchlistRow[],
   bmDashboardBelowThree?: BmDashboardBelowThreeExtracted,
   bmDashboardPortfolio?: BmDashboardPortfolioExtracted,
+  mrpSupplementalMap?: Map<string, MrpSupplementalData>,
 ): ParsedAersResult {
   const allRecords = baseResult.records;
   const ageBuckets = computeBmAgeBuckets(allRecords, []);
@@ -2530,6 +2566,38 @@ function applyStrictNplUniverseFilter(
       eligibleRecords.push(r);
     } else {
       excludedRegularContractNos.push(normNo);
+    }
+  }
+
+  // Ensure ANY contract present in MRP sheet (even if missing from Sheet1/AERS) is indexed into compactAllContracts
+  if (mrpSupplementalMap && mrpSupplementalMap.size > 0) {
+    for (const [normNo, sup] of mrpSupplementalMap.entries()) {
+      if (!normNo) continue;
+      const prev = compactAllContracts[normNo];
+      if (!prev) {
+        compactAllContracts[normNo] = {
+          c: sup.cusName || '',
+          oa: sup.opAge ?? 0,
+          ca: sup.currentAge ?? 0,
+          od: Math.round(sup.opBalDebtor || 0),
+          cd: Math.round(sup.closingDebtor || 0),
+          du: Math.round(sup.dueBudgetMonth || 0),
+          co: Math.round(sup.totalCollection || 0),
+          lp: sup.lastPayDate || '',
+          la: Math.round(sup.lastPaidAmount || 0),
+          dp: Math.round(sup.actualDpd || 0),
+          np: Math.round(sup.npl || 0),
+          ...(sup.opNpl ? { on: Math.round(sup.opNpl) } : {}),
+          ae: Math.round(sup.assignOfficerEfforts || 0),
+          te: Math.round(sup.totalEfforts || 0),
+          or: (sup.officeType === 'MO' ? sup.marketingOfficer : sup.recoveryOfficer) || sup.recoveryOfficer || sup.marketingOfficer || '',
+          ...(sup.recoveryOfficer ? { ro: sup.recoveryOfficer } : {}),
+          ...(sup.marketingOfficer ? { mo: sup.marketingOfficer } : {}),
+          ...(sup.officeType ? { ot: sup.officeType } : {}),
+        };
+      } else if (!prev.lp && sup.lastPayDate) {
+        prev.lp = sup.lastPayDate;
+      }
     }
   }
 
@@ -2650,21 +2718,27 @@ export function parseAersWorkbook(
     sheetLookup.get('mrp') ??
     workbook.SheetNames.find((n) => n.trim().toLowerCase().includes('mrp'));
   let mrpMap: Map<string, MrpEnrichment> | undefined;
+  let mrpSupplementalMap: Map<string, MrpSupplementalData> | undefined;
   if (mrpSheetName) {
     const mrpRows = getSheetRows(mrpSheetName);
     const parsedMrp = parseMrpSheet(mrpRows);
     if (parsedMrp.mrpMap.size > 0) {
       mrpMap = parsedMrp.mrpMap;
     }
-    // Enrich missing fields (e.g. lastPayDate, cusName, debtor, officer) from MRP sheet
     if (parsedMrp.supplementalMap.size > 0) {
+      mrpSupplementalMap = parsedMrp.supplementalMap;
+      // Enrich missing or older fields (especially Column L LAST PAYMENT DATE, cusName, debtor, officer) from MRP sheet
       baseResult.records = baseResult.records.map((rec) => {
         const sup = parsedMrp.supplementalMap.get(normalizeContractNo(rec.contractNo));
         if (!sup) return rec;
+        const resolvedLastPayDate =
+          sup.lastPayDate && (!rec.lastPayDate || sup.lastPayDate > rec.lastPayDate)
+            ? sup.lastPayDate
+            : rec.lastPayDate || sup.lastPayDate || '';
         return {
           ...rec,
           cusName: rec.cusName || sup.cusName || rec.cusName,
-          lastPayDate: rec.lastPayDate || sup.lastPayDate || rec.lastPayDate,
+          lastPayDate: resolvedLastPayDate,
           lastPaidAmount:
             rec.lastPaidAmount > 0 ? rec.lastPaidAmount : (sup.lastPaidAmount ?? rec.lastPaidAmount),
           opBalDebtor:
@@ -2748,6 +2822,7 @@ export function parseAersWorkbook(
     watchlistImports,
     bmDashboardBelowThree,
     bmDashboardPortfolio,
+    mrpSupplementalMap,
   );
 }
 

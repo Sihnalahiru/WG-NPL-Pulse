@@ -798,6 +798,59 @@ export interface WeeklyBackupSchedule {
   snoozedUntilIso?: string;
 }
 
+export type FbIncentiveColumnRole =
+  | 'officer'
+  | 'contractNo'
+  | 'customerName'
+  | 'product'
+  | 'category'
+  | 'casesCount'
+  | 'paidCount'
+  | 'target'
+  | 'achieved'
+  | 'achievementPct'
+  | 'grossIncentive'
+  | 'deduction'
+  | 'netIncentive';
+
+export interface FbIncentiveColumnMapping {
+  officerCol?: string;
+  contractNoCol?: string;
+  customerNameCol?: string;
+  productCol?: string;
+  casesCountCol?: string;
+  paidCountCol?: string;
+  targetCol?: string;
+  achievedCol?: string;
+  achievementPctCol?: string;
+  grossIncentiveCol?: string;
+  deductionCol?: string;
+  netIncentiveCol?: string;
+}
+
+export interface FbIncentiveSheetData {
+  sheetName: string;
+  title?: string;
+  periodLabel?: string;
+  headers: string[];
+  rows: Record<string, string | number>[];
+  numericColumns: string[];
+  pctColumns: string[];
+  currencyColumns: string[];
+  columnTotals: Record<string, number>;
+  detectedMapping: FbIncentiveColumnMapping;
+}
+
+export interface FbIncentiveReportDataset {
+  fileName: string;
+  uploadedAt: string;
+  uploadedBy: string;
+  periodLabel?: string;
+  fileSizeBytes?: number;
+  sheets: FbIncentiveSheetData[];
+  customMappings?: Record<string, FbIncentiveColumnMapping>;
+}
+
 export interface BackupPayload {
   version: number;
   exportedAt: string;
@@ -810,6 +863,7 @@ export interface BackupPayload {
   staffAssignments?: StaffAssignedContract[];
   uploadHistory?: FileUploadHistoryEntry[];
   historicalMonths?: HistoricalMonthDataset[];
+  fbIncentiveReport?: FbIncentiveReportDataset | null;
   weeklyBackupSchedule?: WeeklyBackupSchedule;
   notificationPrefs: NotificationPreferences;
 }
