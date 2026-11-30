@@ -96,12 +96,15 @@ import {
 } from './utils/recoveryEngine';
 import type { ParsedAersResult } from './utils/recoveryEngine';
 import {
+  clearActivePortfolioIDB,
   fetchLiveCloudData,
   hydratePermanentGithubToken,
   publishLiveCloudData,
+  readActivePortfolioFromIDB,
   readCompactLookupFromIDB,
   setSessionAdminToken,
   subscribeLocalTabUpdates,
+  writeActivePortfolioToIDB,
   writeCompactLookupToIDB,
 } from './utils/githubSync';
 import {
@@ -1068,6 +1071,9 @@ export default function App() {
     staffAssignmentsRef.current = staffAssignments;
   }, [staffAssignments]);
   const lastLocalStaffMutationRef = useRef<number>(0);
+  const [isUploadingAers, setIsUploadingAers] = useState(false);
+  const isUploadingRef = useRef(false);
+  const lastLocalUploadMutationRef = useRef<number>(0);
 
   const [selectedOfficer, setSelectedOfficer] = useState<string>('ALL');
   const [animKey, setAnimKey] = useState(0);
@@ -1085,17 +1091,61 @@ export default function App() {
   }, [adminToken]);
 
   useEffect(() => {
-    readCompactLookupFromIDB()
-      .then((cached) => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const cachedPortfolio = await readActivePortfolioFromIDB();
+        if (cancelled) return;
         if (
+          cachedPortfolio &&
+          !isUploadingRef.current &&
+          lastLocalUploadMutationRef.current === 0
+        ) {
+          if (Array.isArray(cachedPortfolio.aersRecords) && cachedPortfolio.aersRecords.length > 0) {
+            setAersRecords((prev) =>
+              prev.length === 0 ? sanitizeAersList(cachedPortfolio.aersRecords, 'idb:aersRecords') : prev,
+            );
+          }
+          if (isPlainObject(cachedPortfolio.mrpMap)) {
+            setMrpMap((prev) =>
+              prev.size === 0 ? sanitizeMrpMap(cachedPortfolio.mrpMap, 'idb:mrpMap') : prev,
+            );
+          }
+          if (
+            isPlainObject(cachedPortfolio.compactLookup) &&
+            Object.keys(compactLookupRef.current).length === 0
+          ) {
+            setCompactLookup(cachedPortfolio.compactLookup);
+          }
+          if (cachedPortfolio.aersMeta) {
+            setAersMeta((prev) => prev ?? cachedPortfolio.aersMeta);
+          }
+          if (cachedPortfolio.openingBaseline) {
+            setOpeningBaseline((prev) => prev ?? cachedPortfolio.openingBaseline);
+          }
+          return;
+        }
+      } catch {
+        // Fallback to compactLookup cache read
+      }
+
+      try {
+        const cached = await readCompactLookupFromIDB();
+        if (
+          !cancelled &&
           cached &&
           Object.keys(cached).length > 0 &&
           Object.keys(compactLookupRef.current).length === 0
         ) {
           setCompactLookup(cached);
         }
-      })
-      .catch(() => {});
+      } catch {
+        // Ignore
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const [snapshotMode, setSnapshotMode] = useState<SnapshotMode>('off');
@@ -1129,6 +1179,13 @@ export default function App() {
       silent = true,
       options?: { background?: boolean; onlyIfNewer?: boolean },
     ) => {
+      // Never let window-focus/background polling overwrite an active or just-completed file upload
+      if (
+        options?.background &&
+        (isUploadingRef.current || Date.now() - lastLocalUploadMutationRef.current < 30_000)
+      ) {
+        return;
+      }
       if (!options?.background) {
         setIsSyncingCloud(true);
       }
@@ -1136,6 +1193,12 @@ export default function App() {
         const cloud = await fetchLiveCloudData({
           background: options?.background,
         });
+        if (
+          options?.background &&
+          (isUploadingRef.current || Date.now() - lastLocalUploadMutationRef.current < 30_000)
+        ) {
+          return;
+        }
         const checkedSys = captureSystemActiveDateTime();
         setLastCloudSyncAt(checkedSys.displayLabel);
 
@@ -1169,34 +1232,51 @@ export default function App() {
             totalDropped += aersReport.droppedCount;
           }
 
-          if (isPlainObject(cloud.aersMeta)) {
-            setAersMeta(cloud.aersMeta as unknown as AersMetadata);
+          const nextMeta = isPlainObject(cloud.aersMeta)
+            ? (cloud.aersMeta as unknown as AersMetadata)
+            : null;
+          if (nextMeta) {
+            setAersMeta(nextMeta);
           } else if (cloud.aersMeta !== undefined && cloud.aersMeta !== null) {
             console.warn(
               `[WG Pulse DataGuard] Ignored malformed "cloud:aersMeta" (${describeValueType(cloud.aersMeta)}).`,
             );
           }
 
+          let nextMrpMap = new Map<string, MrpEnrichment>();
           if (cloud.mrpMap !== undefined) {
             const mrpReport = sanitizeMrpMapWithReport(cloud.mrpMap, 'cloud:mrpMap');
-            setMrpMap(mrpReport.data);
+            nextMrpMap = mrpReport.data;
+            setMrpMap(nextMrpMap);
             totalDropped += mrpReport.droppedCount;
           }
 
+          let nextLookup: Record<string, CompactContractSnapshot> = {};
           if (isPlainObject(cloud.compactLookup)) {
-            const nextLookup = cloud.compactLookup as Record<
+            nextLookup = cloud.compactLookup as Record<
               string,
               CompactContractSnapshot
             >;
             setCompactLookup(nextLookup);
-            writeCompactLookupToIDB(nextLookup).catch(() => {});
           }
 
+          let nextBaseline: OpeningOfficerBaseline | null = null;
           if (cloud.openingBaseline !== undefined) {
-            setOpeningBaseline(
-              sanitizeOpeningBaseline(cloud.openingBaseline, 'cloud:openingBaseline'),
+            nextBaseline = sanitizeOpeningBaseline(
+              cloud.openingBaseline,
+              'cloud:openingBaseline',
             );
+            setOpeningBaseline(nextBaseline);
           }
+
+          writeActivePortfolioToIDB({
+            aersRecords: aersReport.data,
+            aersMeta: nextMeta,
+            mrpMap: Object.fromEntries(nextMrpMap),
+            compactLookup: nextLookup,
+            openingBaseline: nextBaseline,
+            updatedAt: incomingUpdatedAt || checkedSys.isoTimestamp,
+          }).catch(() => {});
 
           if (cloud.monthlySnapshots !== undefined) {
             const snapReport = sanitizeSnapshotsListWithReport(
@@ -1395,11 +1475,9 @@ export default function App() {
 
   useEffect(() => {
     try {
+      // Keep heavy AERS & MRP tables out of 5MB localStorage to prevent silent QuotaExceededError
       localStorage.removeItem(STORAGE_KEYS.AERS_MASTER);
-      localStorage.setItem(
-        STORAGE_KEYS.AERS_MASTER,
-        JSON.stringify(aersRecords),
-      );
+      localStorage.removeItem(STORAGE_KEYS.MRP_MAP);
       if (aersMeta) {
         localStorage.setItem(STORAGE_KEYS.AERS_META, JSON.stringify(aersMeta));
       } else {
@@ -1413,17 +1491,10 @@ export default function App() {
       } else {
         localStorage.removeItem(STORAGE_KEYS.OPENING_BASELINE);
       }
-      localStorage.removeItem(STORAGE_KEYS.MRP_MAP);
-      if (mrpMap.size > 0) {
-        localStorage.setItem(
-          STORAGE_KEYS.MRP_MAP,
-          JSON.stringify(Object.fromEntries(mrpMap)),
-        );
-      }
     } catch {
       // Ignore
     }
-  }, [aersRecords, aersMeta, openingBaseline, mrpMap]);
+  }, [aersMeta, openingBaseline]);
 
   useEffect(() => {
     try {
@@ -1770,8 +1841,12 @@ export default function App() {
       return;
     }
 
+    lastLocalUploadMutationRef.current = Date.now();
+
     // Always capture exact active system date & time at upload moment
     const activeSys = captureSystemActiveDateTime();
+    lastCloudUpdatedAtRef.current = activeSys.isoTimestamp;
+
     const stampedMeta: AersMetadata = {
       ...parsed.metadata,
       printedDateTime: activeSys.systemDateTime,
@@ -1787,12 +1862,11 @@ export default function App() {
     );
     const cleanParsedRecords = sanitizedAersReport.data;
 
+    // Replace completely with newly uploaded file's MRP & compact lookup (never carry stale previous-day contracts)
     const effectiveMrpMap = parsed.mrpMap
       ? sanitizeMrpMap(parsed.mrpMap, `upload:${stampedMeta.fileName || 'aers'}:mrp`)
-      : mrpMap;
-    if (parsed.mrpMap) {
-      setMrpMap(effectiveMrpMap);
-    }
+      : new Map<string, MrpEnrichment>();
+    setMrpMap(effectiveMrpMap);
 
     const nextBaseline = sanitizeOpeningBaseline(
       parsed.excelOfficerOpeningBaseline ??
@@ -1804,14 +1878,28 @@ export default function App() {
     );
     setOpeningBaseline(nextBaseline);
 
-    const nextCompactLookup =
+    const nextCompactLookup: Record<string, CompactContractSnapshot> =
       parsed.compactAllContracts && Object.keys(parsed.compactAllContracts).length > 0
         ? parsed.compactAllContracts
-        : compactLookup;
-    if (parsed.compactAllContracts && Object.keys(parsed.compactAllContracts).length > 0) {
-      setCompactLookup(nextCompactLookup);
-      writeCompactLookupToIDB(nextCompactLookup).catch(() => {});
+        : {};
+    setCompactLookup(nextCompactLookup);
+
+    // Purge previous heavy localStorage entries and replace IndexedDB active portfolio cleanly
+    try {
+      localStorage.removeItem(STORAGE_KEYS.AERS_MASTER);
+      localStorage.removeItem(STORAGE_KEYS.MRP_MAP);
+      localStorage.removeItem(STORAGE_KEYS.TRACKED);
+    } catch {
+      // Ignore
     }
+    writeActivePortfolioToIDB({
+      aersRecords: cleanParsedRecords,
+      aersMeta: stampedMeta,
+      mrpMap: Object.fromEntries(effectiveMrpMap),
+      compactLookup: nextCompactLookup,
+      openingBaseline: nextBaseline,
+      updatedAt: activeSys.isoTimestamp,
+    }).catch(() => {});
 
     const aersByNo = new Map<string, AersRecord>();
     cleanParsedRecords.forEach((rec) => {
@@ -1868,8 +1956,8 @@ export default function App() {
     setAersMeta(stampedMeta);
     setAnimKey((k) => k + 1);
 
-    // Daily-keyed snapshot: same-day uploads overwrite today's snapshot with the latest file;
-    // a new day locks the previous day's last upload and appends a fresh daily record.
+    // Daily-keyed snapshot: same-day hourly uploads overwrite today's snapshot in place;
+    // keep only the latest 45 lightweight daily summary rows (no multi-MB file accumulation).
     const dailySnapshot = buildDailyAersSnapshot(
       cleanParsedRecords,
       stampedMeta,
@@ -1890,12 +1978,15 @@ export default function App() {
       nextSnapshots = [...monthlySnapshots, dailySnapshot];
     }
     nextSnapshots.sort((a, b) => a.snapshotDate.localeCompare(b.snapshotDate));
+    if (nextSnapshots.length > 45) {
+      nextSnapshots = nextSnapshots.slice(-45);
+    }
     setMonthlySnapshots(nextSnapshots);
 
     const snapAction =
       existingIdx >= 0
-        ? `Updated ${dailySnapshot.snapshotDate} snapshot`
-        : `Locked previous day & created ${dailySnapshot.snapshotDate} snapshot`;
+        ? `Replaced ${dailySnapshot.snapshotDate} active file & snapshot`
+        : `Replaced previous file & created ${dailySnapshot.snapshotDate} snapshot`;
 
     const hasToken = Boolean((await hydratePermanentGithubToken()).trim());
     const baseHistoryEntry: FileUploadHistoryEntry = {
@@ -1925,15 +2016,16 @@ export default function App() {
       cloudSyncStatus: hasToken || adminToken ? 'published_live' : 'local_only',
       cloudSyncNote:
         hasToken || adminToken
-          ? 'Auto-published live to Server, URL & Windows PC Apps'
-          : 'Saved locally — add GitHub Token in Admin to auto-publish live',
+          ? 'Previous file deleted & replaced live on Server and Cloud'
+          : 'Saved locally — previous file cleared',
       uploadedBy: 'Admin',
     };
 
-    const optimisticHistory = [baseHistoryEntry, ...uploadHistory].slice(0, 200);
+    // Keep only the current active file record so daily/hourly uploads never stack old files
+    const optimisticHistory = [baseHistoryEntry];
     setUploadHistory(optimisticHistory);
 
-    let cloudNote = ' · Saved locally (Add GitHub Token in Admin to auto-publish live to everyone)';
+    let cloudNote = ' · Previous file cleared locally';
     try {
       const published = await pushToLiveCloudIfConfigured({
         aersRecords: cleanParsedRecords,
@@ -1946,27 +2038,26 @@ export default function App() {
         uploadHistory: optimisticHistory,
       });
       if (published) {
-        cloudNote = ' · Auto-Published LIVE to Server & Cloud!';
+        cloudNote = ' · Replaced LIVE on Server & Cloud!';
       }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : 'Failed';
-      cloudNote = ` · Cloud sync error: ${errMsg}`;
-      setUploadHistory((prev) =>
-        prev.map((item) =>
-          item.id === baseHistoryEntry.id
-            ? {
-                ...item,
-                cloudSyncStatus: 'sync_failed',
-                cloudSyncNote: `Auto-publish failed: ${errMsg}`,
-              }
-            : item,
-        ),
-      );
+      if (/403|401|expired|authentication/i.test(errMsg)) {
+        setAdminToken(null);
+      }
+      cloudNote = ` · Active locally (Live server sync note: ${errMsg})`;
+      setUploadHistory([
+        {
+          ...baseHistoryEntry,
+          cloudSyncStatus: 'sync_failed',
+          cloudSyncNote: `Auto-publish failed: ${errMsg}`,
+        },
+      ]);
     }
 
     showToast(
-      `AERS Loaded (${activeSys.displayLabel})`,
-      `${cleanParsedRecords.length.toLocaleString()} accounts (${Object.keys(nextCompactLookup).length.toLocaleString()} indexed) · ${snapAction}${cloudNote}`,
+      `New File Loaded & Replaced (${activeSys.displayLabel})`,
+      `${cleanParsedRecords.length.toLocaleString()} NPL/Borderline (${Object.keys(nextCompactLookup).length.toLocaleString()} total indexed) · ${snapAction}${cloudNote}`,
       'success',
     );
   };
@@ -1981,7 +2072,13 @@ export default function App() {
       );
       return;
     }
+    if (isUploadingRef.current) return;
+    isUploadingRef.current = true;
+    lastLocalUploadMutationRef.current = Date.now();
+    setIsUploadingAers(true);
     try {
+      // Allow UI spinner frame to render before synchronous XLSX workbook parse
+      await new Promise((resolve) => setTimeout(resolve, 25));
       const buffer = await file.arrayBuffer();
       const parsed = parseAersWorkbook(buffer, file.name);
       await applyParsedAersResult(parsed, { size: file.size });
@@ -1991,6 +2088,10 @@ export default function App() {
           ? err.message
           : 'Failed to parse AERS Excel/CSV file.';
       showToast('AERS Upload Error', msg, 'error');
+    } finally {
+      isUploadingRef.current = false;
+      lastLocalUploadMutationRef.current = Date.now();
+      setIsUploadingAers(false);
     }
   };
 
@@ -2276,7 +2377,6 @@ export default function App() {
       let nextMeta = aersMeta;
       let nextBaseline = openingBaseline;
       let nextStaff = staffAssignments;
-      let baseHistory = uploadHistory;
 
       if (parsed.monthlySnapshots !== undefined) {
         const snapReport = sanitizeSnapshotsListWithReport(
@@ -2334,10 +2434,6 @@ export default function App() {
         totalDropped += staffReport.droppedCount;
       }
 
-      if (parsed.uploadHistory !== undefined) {
-        baseHistory = sanitizeUploadHistoryList(parsed.uploadHistory);
-      }
-
       if (isPlainObject(parsed.notificationPrefs)) {
         setNotifPrefs({
           enabled: Boolean(parsed.notificationPrefs.enabled),
@@ -2384,7 +2480,7 @@ export default function App() {
         uploadedBy: isAdmin ? 'Admin' : 'Local User',
       };
 
-      const nextHistory = [restoreEntry, ...baseHistory].slice(0, 200);
+      const nextHistory = [restoreEntry];
       setUploadHistory(nextHistory);
 
       let cloudNote = '';
@@ -2464,7 +2560,7 @@ export default function App() {
       uploadedBy: 'Admin',
     };
 
-    const nextHistory = [publishEntry, ...uploadHistory].slice(0, 200);
+    const nextHistory = [publishEntry];
     const ok = await pushToLiveCloudIfConfigured({
       uploadHistory: nextHistory,
     });
@@ -2504,6 +2600,7 @@ export default function App() {
     setStaffAssignments([]);
     setUploadHistory([]);
     setSelectedOfficer('ALL');
+    clearActivePortfolioIDB().catch(() => {});
     writeCompactLookupToIDB({}).catch(() => {});
     localStorage.removeItem(STORAGE_KEYS.AERS_MASTER);
     localStorage.removeItem(STORAGE_KEYS.AERS_META);
@@ -2780,13 +2877,16 @@ export default function App() {
           </button>
 
           {isAdmin && (
-            <label className="inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-2 text-xs font-medium rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer transition-colors whitespace-nowrap shrink-0 shadow-xs">
-              <Upload className="w-3.5 h-3.5 text-red-700 dark:text-red-400" />
-              <span className="hidden lg:inline">{t('uploadAers')}</span>
-              <span className="lg:hidden">AERS</span>
+            <label className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-2 text-xs font-medium rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0 shadow-xs ${isUploadingAers ? 'opacity-60 cursor-wait pointer-events-none' : 'cursor-pointer'}`}>
+              <Upload className={`w-3.5 h-3.5 text-red-700 dark:text-red-400 ${isUploadingAers ? 'animate-bounce' : ''}`} />
+              <span className="hidden lg:inline">
+                {isUploadingAers ? 'Replacing...' : t('uploadAers')}
+              </span>
+              <span className="lg:hidden">{isUploadingAers ? '...' : 'AERS'}</span>
               <input
                 type="file"
                 accept=".xlsx,.xls,.csv"
+                disabled={isUploadingAers}
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
@@ -3050,12 +3150,13 @@ export default function App() {
 
                     <div className="flex flex-wrap items-center gap-2 pt-1.5">
                       {isAdmin ? (
-                        <label className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 sm:px-4 py-2 text-xs font-bold rounded-xl bg-red-600 text-white hover:bg-red-500 shadow-md cursor-pointer transition-all whitespace-nowrap">
-                          <Upload className="w-3.5 h-3.5 stroke-[2.5]" />
-                          {t('uploadDailyAers')}
+                        <label className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 sm:px-4 py-2 text-xs font-bold rounded-xl bg-red-600 text-white hover:bg-red-500 shadow-md transition-all whitespace-nowrap ${isUploadingAers ? 'opacity-70 cursor-wait pointer-events-none' : 'cursor-pointer'}`}>
+                          <Upload className={`w-3.5 h-3.5 stroke-[2.5] ${isUploadingAers ? 'animate-bounce' : ''}`} />
+                          {isUploadingAers ? 'Replacing Previous File...' : t('uploadDailyAers')}
                           <input
                             type="file"
                             accept=".xlsx,.xls,.csv"
+                            disabled={isUploadingAers}
                             className="hidden"
                             onChange={(e) => {
                               const file = e.target.files?.[0];
@@ -3424,6 +3525,7 @@ export default function App() {
                     aersRecords={aersRecords}
                     aersMeta={aersMeta}
                     mrpMap={mrpMap}
+                    isUploading={isUploadingAers}
                     onUploadAersFile={handleUploadAersFile}
                   />
                 </SectionSafeBoundary>

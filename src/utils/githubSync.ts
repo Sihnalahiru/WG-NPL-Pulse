@@ -23,6 +23,7 @@ const IDB_STORE_NAME = 'permanent_config';
 const IDB_CACHE_STORE = 'portfolio_cache';
 const IDB_TOKEN_KEY = 'github_live_pat';
 const IDB_COMPACT_LOOKUP_KEY = 'compact_contract_lookup_v1';
+const IDB_ACTIVE_PORTFOLIO_KEY = 'active_portfolio_v1';
 const CACHE_API_VAULT_NAME = 'wg_pulse_perm_vault_v1';
 const CACHE_API_TOKEN_URL = '/__wg_pulse_gh_vault__';
 const LIVE_SYNC_CHANNEL_NAME = 'wg_pulse_live_sync_v2';
@@ -258,6 +259,112 @@ export async function writeCompactLookupToIDB(
       const tx = db.transaction(IDB_CACHE_STORE, 'readwrite');
       const store = tx.objectStore(IDB_CACHE_STORE);
       store.put(lookup, IDB_COMPACT_LOOKUP_KEY);
+      tx.oncomplete = () => {
+        try {
+          db.close();
+        } catch {
+          // Ignore
+        }
+        resolve();
+      };
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export interface ActivePortfolioIDBCache {
+  aersRecords: AersRecord[];
+  aersMeta: AersMetadata | null;
+  mrpMap: Record<string, MrpEnrichment>;
+  compactLookup: Record<string, CompactContractSnapshot>;
+  openingBaseline: OpeningOfficerBaseline | null;
+  updatedAt: string;
+}
+
+export async function readActivePortfolioFromIDB(): Promise<ActivePortfolioIDBCache | null> {
+  const db = await openPermanentVaultDB();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      if (!db.objectStoreNames.contains(IDB_CACHE_STORE)) {
+        db.close();
+        resolve(null);
+        return;
+      }
+      const tx = db.transaction(IDB_CACHE_STORE, 'readonly');
+      const store = tx.objectStore(IDB_CACHE_STORE);
+      const req = store.get(IDB_ACTIVE_PORTFOLIO_KEY);
+      req.onsuccess = () => {
+        const val = req.result;
+        if (val && typeof val === 'object' && !Array.isArray(val)) {
+          resolve(val as ActivePortfolioIDBCache);
+        } else {
+          resolve(null);
+        }
+      };
+      req.onerror = () => resolve(null);
+      tx.oncomplete = () => {
+        try {
+          db.close();
+        } catch {
+          // Ignore
+        }
+      };
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function writeActivePortfolioToIDB(
+  cacheData: ActivePortfolioIDBCache,
+): Promise<void> {
+  const db = await openPermanentVaultDB();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      if (!db.objectStoreNames.contains(IDB_CACHE_STORE)) {
+        db.close();
+        resolve();
+        return;
+      }
+      const tx = db.transaction(IDB_CACHE_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_CACHE_STORE);
+      // Delete previous cache entry cleanly before writing the replacement dataset
+      store.delete(IDB_ACTIVE_PORTFOLIO_KEY);
+      store.delete(IDB_COMPACT_LOOKUP_KEY);
+      store.put(cacheData, IDB_ACTIVE_PORTFOLIO_KEY);
+      store.put(cacheData.compactLookup || {}, IDB_COMPACT_LOOKUP_KEY);
+      tx.oncomplete = () => {
+        try {
+          db.close();
+        } catch {
+          // Ignore
+        }
+        resolve();
+      };
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function clearActivePortfolioIDB(): Promise<void> {
+  const db = await openPermanentVaultDB();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      if (!db.objectStoreNames.contains(IDB_CACHE_STORE)) {
+        db.close();
+        resolve();
+        return;
+      }
+      const tx = db.transaction(IDB_CACHE_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_CACHE_STORE);
+      store.clear();
       tx.oncomplete = () => {
         try {
           db.close();
@@ -659,7 +766,37 @@ async function putLivePayloadToGithubWithRetry(
 export interface PublishLiveResult {
   savedToServer: boolean;
   syncedToGithub: boolean;
+  serverStatus?: number;
+  serverError?: string;
   githubError?: string;
+}
+
+function compactPayloadForCloud(payload: LiveCloudPayload): LiveCloudPayload {
+  const hasCompact =
+    payload.compactLookup && Object.keys(payload.compactLookup).length > 0;
+  if (!hasCompact) return payload;
+
+  // Strip duplicate snapshot fields from mrpMap when compactLookup already carries them
+  const leanMrpMap: Record<string, MrpEnrichment> = {};
+  for (const [k, v] of Object.entries(payload.mrpMap || {})) {
+    if (!v) continue;
+    leanMrpMap[k] = {
+      nplCategory: v.nplCategory || '',
+      bucketMovement: v.bucketMovement || '',
+      impairmentStage: v.impairmentStage || '',
+      recoveryAttention: v.recoveryAttention || '',
+      notPaidSummary: v.notPaidSummary || '',
+      ...(v.borderNpl ? { borderNpl: true } : {}),
+      ...(v.borderNplLabel ? { borderNplLabel: v.borderNplLabel } : {}),
+      paymentPattern: Array.isArray(v.paymentPattern) ? v.paymentPattern : [],
+    };
+  }
+
+  return {
+    ...payload,
+    trackedContracts: [],
+    mrpMap: leanMrpMap,
+  };
 }
 
 // Push updated data to Express server AND GitHub repo (serialized to avoid 409 SHA races)
@@ -669,6 +806,7 @@ export async function publishLiveCloudData(
   adminToken?: string,
 ): Promise<PublishLiveResult> {
   let result: PublishLiveResult = { savedToServer: false, syncedToGithub: false };
+  const wirePayload = compactPayloadForCloud(payload);
 
   const task = publishChain.then(async () => {
     const authToken = (adminToken || inMemorySessionAdminToken || '').trim();
@@ -684,7 +822,7 @@ export async function publishLiveCloudData(
             'Content-Type': 'application/json',
             Authorization: `Bearer ${authToken}`,
           },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(wirePayload),
         });
         if (res.ok) {
           const data = (await res.json()) as {
@@ -697,34 +835,42 @@ export async function publishLiveCloudData(
             syncedToGithub: Boolean(data.syncedToGithub),
             githubError: data.githubError,
           };
+        } else {
+          const errJson = (await res.json().catch(() => null)) as {
+            error?: string;
+          } | null;
+          result.serverStatus = res.status;
+          result.serverError = errJson?.error || `Server rejected save (HTTP ${res.status})`;
         }
-      } catch {
-        // Server endpoint unreachable; proceed with direct GitHub API if token configured
+      } catch (err) {
+        result.serverError =
+          err instanceof Error ? err.message : 'Server endpoint unreachable';
       }
     }
 
     // 2. If server did not already push to GitHub, push via client vault token
     if (!result.syncedToGithub && clientGhToken) {
       try {
-        await putLivePayloadToGithubWithRetry(payload, clientGhToken);
+        await putLivePayloadToGithubWithRetry(wirePayload, clientGhToken);
         result.syncedToGithub = true;
         result.githubError = undefined;
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : 'GitHub publish failed';
         result.githubError = errMsg;
         if (!result.savedToServer) {
-          throw err;
+          throw new Error(result.serverError ? `${result.serverError} · ${errMsg}` : errMsg);
         }
       }
     }
 
     if (!result.savedToServer && !result.syncedToGithub) {
       throw new Error(
-        'Could not save to server or GitHub Live Sync. Unlock Admin Mode or configure your GitHub token.',
+        result.serverError ||
+          'Could not save to server or GitHub Live Sync. Unlock Admin Mode or configure your GitHub token.',
       );
     }
 
-    notifyLocalTabsOfUpdate(payload.updatedAt);
+    notifyLocalTabsOfUpdate(wirePayload.updatedAt);
   });
 
   publishChain = task.catch(() => {});

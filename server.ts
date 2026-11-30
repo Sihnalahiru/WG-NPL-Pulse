@@ -171,7 +171,7 @@ function maskGithubToken(token: string): string {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '25mb' }));
+  app.use(express.json({ limit: '50mb' }));
 
   // Serve user profile images in both dev and prod before Vite/SPA catch-all
   app.use('/images', express.static(IMAGES_DIR));

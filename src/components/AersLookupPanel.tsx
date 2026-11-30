@@ -22,6 +22,7 @@ interface AersLookupPanelProps {
   aersRecords: AersRecord[];
   aersMeta: AersMetadata | null;
   mrpMap?: Map<string, MrpEnrichment>;
+  isUploading?: boolean;
   onUploadAersFile: (file: File) => void;
 }
 
@@ -29,6 +30,7 @@ export function AersLookupPanel({
   aersRecords,
   aersMeta,
   mrpMap,
+  isUploading = false,
   onUploadAersFile,
 }: AersLookupPanelProps) {
   const [query, setQuery] = useState('');
@@ -59,7 +61,7 @@ export function AersLookupPanel({
             NPL &amp; Borderline Master Lookup Database
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-2xl leading-relaxed">
-            Uploaded AERS / MRP workbooks (Row 2 Printed Date &amp; Row 3 headers) are filtered strictly to Current NPL and Borderline NPL contracts in background state and localStorage. Performing accounts are excluded automatically.
+            Uploaded AERS / MRP workbooks automatically delete and replace the previous file&apos;s data so daily or hourly uploads never stack heavy files. Performing accounts (≤ 1.00) are indexed compactly for Assign User follow-up tracking.
           </p>
           {aersMeta && (
             <p className="mt-2 text-xs font-mono text-slate-600 dark:text-slate-300 tabular-nums">
@@ -82,12 +84,13 @@ export function AersLookupPanel({
             {aersRecords.length === 0 ? 'Download Blank AERS Template' : 'Export Indexed AERS (.xlsx)'}
           </button>
 
-          <label className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 cursor-pointer whitespace-nowrap">
-            <Upload className="w-3.5 h-3.5" />
-            Upload AERS Report
+          <label className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 whitespace-nowrap ${isUploading ? 'opacity-70 cursor-wait pointer-events-none' : 'cursor-pointer'}`}>
+            <Upload className={`w-3.5 h-3.5 ${isUploading ? 'animate-bounce' : ''}`} />
+            {isUploading ? 'Replacing Previous File...' : 'Upload AERS Report'}
             <input
               type="file"
               accept=".xlsx,.xls,.csv"
+              disabled={isUploading}
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];

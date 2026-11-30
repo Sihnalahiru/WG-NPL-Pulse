@@ -973,7 +973,7 @@ function parseAersRows(
   }
 
   let excelPrintedDateTime = '';
-  for (let r = 0; r < Math.min(4, rows.length); r++) {
+  for (let r = 0; r < Math.min(6, rows.length); r++) {
     const joined = (rows[r] || []).map((c) => String(c ?? '')).join(' ');
     const match = joined.match(
       /Printed\s+Date\s+and\s+Time\s*:?\s*(\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?)/i,
@@ -987,11 +987,21 @@ function parseAersRows(
   const printedDateTime = activeSys.systemDateTime;
 
   let headerRowIdx = -1;
-  for (let r = 0; r < Math.min(8, rows.length); r++) {
+  for (let r = 0; r < Math.min(15, rows.length); r++) {
     const cells = (rows[r] || []).map((c) =>
-      String(c ?? '').trim().toUpperCase(),
+      String(c ?? '').trim().toUpperCase().replace(/\s+/g, ' '),
     );
-    if (cells.includes('CONTRACT_NO') || cells.includes('CONTRACT NO')) {
+    if (
+      cells.some(
+        (h) =>
+          h === 'CONTRACT_NO' ||
+          h === 'CONTRACT NO' ||
+          h === 'CONTRACT NO. LINK' ||
+          h === 'CONTRACT NO LINK' ||
+          h === 'CONTRACT_NO_LINK' ||
+          h === 'CONTRACT NUMBER',
+      )
+    ) {
       headerRowIdx = r;
       break;
     }
@@ -1035,9 +1045,16 @@ function parseAersRows(
   const recordsByContract = new Map<string, AersRecord>();
   for (let r = dataStartIdx; r < rows.length; r++) {
     const row = rows[r] || [];
-    const contractNoRaw = String(
-      getCell(row, 'contract_no', 'contract no', 'contract number') ?? '',
-    ).trim();
+    const contractCell = getCell(
+      row,
+      'contract_no',
+      'contract no',
+      'contract no. link',
+      'contract no link',
+      'contract_no_link',
+      'contract number',
+    );
+    const contractNoRaw = String(contractCell ?? '').trim();
     if (
       !contractNoRaw ||
       /^(grand\s*total|sub\s*total|subtotal|branch\s*total|total|summary|ro\s*total|mo\s*total)$/i.test(
@@ -1066,7 +1083,7 @@ function parseAersRows(
     const canonicalOfficeType =
       normRole === 'RO' ? 'RO' : normRole === 'MO' ? 'MO' : rawOfficeType;
 
-    const normalizedNo = normalizeContractNo(contractNoRaw);
+    const normalizedNo = extractContractNoFromMrpCell(contractNoRaw);
     if (!normalizedNo) continue;
 
     const record: AersRecord = {
@@ -1074,9 +1091,9 @@ function parseAersRows(
       contractNo: normalizedNo,
       cusName: String(getCell(row, 'cus_name', 'customer name', 'customer_name') ?? '').trim(),
       contractDate: parseExcelDate(getCell(row, 'contract_date', 'contract date')),
-      opAge: parseNumeric(getCell(row, 'op_age', 'op age')),
+      opAge: parseNumeric(getCell(row, 'op_age', 'op age', 'opening age')),
       currentAge: parseNumeric(getCell(row, 'current_age', 'current age')),
-      opBalDebtor: parseNumeric(getCell(row, 'op_bal_debtor', 'op bal debtor')),
+      opBalDebtor: parseNumeric(getCell(row, 'op_bal_debtor', 'op bal debtor', 'opening debtor')),
       closingDebtor: parseNumeric(getCell(row, 'closing_debtor', 'closing debtor')),
       dueBudgetMonth: parseNumeric(getCell(row, 'due_budget_month', 'due budget month')),
       currentMonthDue: parseNumeric(getCell(row, 'current_month_due', 'current month due')),
@@ -1087,7 +1104,7 @@ function parseAersRows(
         getCell(row, 'capital_arrears', 'capital arrears', 'cap_arrears'),
       ),
       interestInSuspense: parseNumeric(getCell(row, 'interest in suspense', 'interest_in_suspense')),
-      actualDpd: parseNumeric(getCell(row, 'actual_dpd', 'actual dpd')),
+      actualDpd: parseNumeric(getCell(row, 'actual_dpd', 'actual dpd', 'dpd')),
       monthEndForecastDpd: parseNumeric(getCell(row, 'month_end_forecast_dpd', 'month end forecast dpd')),
       minAmountToReverseNpl: parseNumeric(
         getCell(row, 'min_amount_to_reverse_npl', 'min amount to reverse npl'),
@@ -1095,7 +1112,9 @@ function parseAersRows(
       opNpl: parseNumeric(getCell(row, 'op npl', 'op_npl')),
       npl: parseNumeric(getCell(row, 'npl')),
       nextDueDate: parseExcelDate(getCell(row, 'next_due_date', 'next due date')),
-      lastPayDate: parseExcelDate(getCell(row, 'last_pay_date', 'last pay date')),
+      lastPayDate: parseExcelDate(
+        getCell(row, 'last_pay_date', 'last pay date', 'last payment date', 'last_payment_date'),
+      ),
       lastPaidAmount: parseNumeric(getCell(row, 'last_paid_amount', 'last paid amount')),
       contractStatus: String(getCell(row, 'contract_status', 'contract status') ?? '').trim(),
       recoveryStatus: String(getCell(row, 'recovery_status', 'recovery status') ?? '').trim(),
@@ -2533,7 +2552,7 @@ function applyStrictNplUniverseFilter(
 }
 
 function sheetLooksLikeAersData(rows: unknown[][]): boolean {
-  for (let r = 0; r < Math.min(8, rows.length); r++) {
+  for (let r = 0; r < Math.min(15, rows.length); r++) {
     const cells = (rows[r] || []).map((c) =>
       String(c ?? '').trim().toUpperCase().replace(/\s+/g, ' '),
     );
@@ -2542,7 +2561,9 @@ function sheetLooksLikeAersData(rows: unknown[][]): boolean {
         h === 'CONTRACT_NO' ||
         h === 'CONTRACT NO' ||
         h === 'CONTRACT NO. LINK' ||
-        h === 'CONTRACT NO LINK',
+        h === 'CONTRACT NO LINK' ||
+        h === 'CONTRACT_NO_LINK' ||
+        h === 'CONTRACT NUMBER',
     );
     const hasMetrics = cells.some(
       (h) =>
@@ -2551,7 +2572,10 @@ function sheetLooksLikeAersData(rows: unknown[][]): boolean {
         h === 'ACTUAL_DPD' ||
         h === 'ACTUAL DPD' ||
         h === 'CURRENT_AGE' ||
-        h === 'CURRENT AGE',
+        h === 'CURRENT AGE' ||
+        h === 'OP_AGE' ||
+        h === 'OP AGE' ||
+        h === 'NPL',
     );
     if (hasContract && hasMetrics) return true;
   }
@@ -2572,37 +2596,54 @@ export function parseAersWorkbook(
     sheetLookup.set(name.trim().toLowerCase(), name);
   });
 
-  let aersSheetName =
-    sheetLookup.get('aers') ?? sheetLookup.get('sheet1') ?? '';
+  const sheetRowsCache = new Map<string, unknown[][]>();
+  const getSheetRows = (name: string): unknown[][] => {
+    const cached = sheetRowsCache.get(name);
+    if (cached) return cached;
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[name], {
+      header: 1,
+      defval: '',
+      blankrows: false,
+    });
+    sheetRowsCache.set(name, rows);
+    return rows;
+  };
 
-  if (!aersSheetName) {
-    for (const candidate of workbook.SheetNames) {
-      if (/bm.*dash|dashboard|interact/i.test(candidate)) continue;
-      if (candidate.trim().toLowerCase() === 'mrp') continue;
-      const sampleRows = XLSX.utils.sheet_to_json<unknown[]>(
-        workbook.Sheets[candidate],
-        { header: 1, defval: '', blankrows: false, range: 0 },
-      );
-      if (sheetLooksLikeAersData(sampleRows.slice(0, 10))) {
-        aersSheetName = candidate;
-        break;
-      }
-    }
+  // Validate candidate contract sheets so empty/helper Sheet1 never blocks MRP or real data sheets
+  const validCandidates: { name: string; rowCount: number; priority: number }[] = [];
+  for (const candidate of workbook.SheetNames) {
+    if (/bm.*dash|dashboard.*bm|interact/i.test(candidate)) continue;
+    const rows = getSheetRows(candidate);
+    if (rows.length < 2 || !sheetLooksLikeAersData(rows)) continue;
+    const lower = candidate.trim().toLowerCase();
+    const priority = lower === 'aers' ? 3 : lower === 'sheet1' ? 2 : lower.includes('mrp') ? 1 : 2;
+    validCandidates.push({ name: candidate, rowCount: rows.length, priority });
   }
-  if (!aersSheetName) {
+
+  let aersSheetName = '';
+  if (validCandidates.length > 0) {
+    const dedicatedAers = validCandidates.find((c) => c.name.trim().toLowerCase() === 'aers');
+    if (dedicatedAers && dedicatedAers.rowCount >= 20) {
+      aersSheetName = dedicatedAers.name;
+    } else {
+      // Pick sheet with the most data rows (preferring higher priority only when row counts are comparable)
+      validCandidates.sort((a, b) => {
+        if (b.rowCount > a.rowCount * 1.5) return 1;
+        if (a.rowCount > b.rowCount * 1.5) return -1;
+        return b.priority - a.priority || b.rowCount - a.rowCount;
+      });
+      aersSheetName = validCandidates[0].name;
+    }
+  } else {
     aersSheetName =
+      sheetLookup.get('aers') ??
+      sheetLookup.get('sheet1') ??
       sheetLookup.get('mrp') ??
       workbook.SheetNames.find((n) => !/bm.*dash|dashboard/i.test(n)) ??
       workbook.SheetNames[0];
   }
 
-  const aersWorksheet = workbook.Sheets[aersSheetName];
-  const aersRows = XLSX.utils.sheet_to_json<unknown[]>(aersWorksheet, {
-    header: 1,
-    defval: '',
-    blankrows: false,
-  });
-
+  const aersRows = getSheetRows(aersSheetName);
   const baseResult = parseAersRows(aersRows, fileName);
 
   const mrpSheetName =
@@ -2610,10 +2651,7 @@ export function parseAersWorkbook(
     workbook.SheetNames.find((n) => n.trim().toLowerCase().includes('mrp'));
   let mrpMap: Map<string, MrpEnrichment> | undefined;
   if (mrpSheetName) {
-    const mrpRows = XLSX.utils.sheet_to_json<unknown[]>(
-      workbook.Sheets[mrpSheetName],
-      { header: 1, defval: '', blankrows: false },
-    );
+    const mrpRows = getSheetRows(mrpSheetName);
     const parsedMrp = parseMrpSheet(mrpRows);
     if (parsedMrp.mrpMap.size > 0) {
       mrpMap = parsedMrp.mrpMap;
