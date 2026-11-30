@@ -24,6 +24,7 @@ export type NavSection =
   | 'below_three'
   | 'borderline'
   | 'worst'
+  | 'product_history'
   | 'alerts'
   | 'rewards'
   | 'fb_incentive'
@@ -414,6 +415,89 @@ export interface MonthlySnapshot {
   branchCollectionPct?: number;
   sourceFile?: string;
   staffDailyStats?: Record<string, StaffDailySnapshotEntry>;
+  officerMonthlyPerf?: Record<string, SnapshotOfficerMonthlyEntry>;
+}
+
+export interface SnapshotOfficerMonthlyEntry {
+  officer: string;
+  role: 'RO' | 'MO';
+  totalCount: number;
+  belowOneCount: number;
+  dueBudget: number;
+  totalCollection: number;
+  opDebtor: number;
+  closingDebtor: number;
+  opNpl: number;
+  closingNpl: number;
+  above2Count: number;
+  fullPaidCount: number;
+}
+
+export type OfficerDepartment = 'Recoveries' | 'Credit' | 'Micro Finance' | 'Other';
+
+export interface OfficerProfileMetadata {
+  officer: string;
+  department: OfficerDepartment;
+  defaultRole: 'RO' | 'MO';
+  employmentStatus: 'active' | 'resigned';
+  activeThroughMonth?: string; // YYYY-MM when resigned/last active
+  joinedMonth?: string; // YYYY-MM
+  note?: string;
+}
+
+export interface HistoricalOfficerMonthMetrics {
+  officer: string;
+  department: OfficerDepartment;
+  role: 'RO' | 'MO';
+  employmentStatus: 'active' | 'resigned';
+  activeInMonth: boolean;
+  // 90 Ratio
+  totalContracts?: number;
+  belowOneCount?: number;
+  ratio90Pct?: number;
+  rawRatioAnomalyNote?: string;
+  // Debtor
+  openingDebtor?: number;
+  closingDebtor?: number;
+  debtorRatioPct?: number;
+  debtorVariance?: number; // op - close (negative = debtor grew)
+  // NPL
+  openingNpl?: number;
+  closingNpl?: number;
+  nplRatioPct?: number;
+  nplVariance?: number; // op - close (negative = NPL grew)
+  // Below 3 Collection
+  below3DueBudget?: number;
+  below3Collection?: number;
+  below3RatioPct?: number;
+  below3Variance?: number; // collected - budget (negative = shortfall, positive = surplus)
+  // Disbursement / Marketing Cases
+  disbursementCases?: number;
+  disbursementFinanceAmount?: number;
+  disbursementMb?: number;
+  disbursementFb?: number;
+  disbursementTw?: number;
+  disbursementOther?: number;
+  // Above 2
+  above2Count?: number;
+  above2Target?: number;
+  // Full Paid Ratio
+  fullPaidTotalContracts?: number;
+  fullPaidCount?: number;
+  fullPaidRatioPct?: number;
+  // Not Paid snapshot
+  notPaidThisMonth?: number;
+  notPaidTotal?: number;
+  notPaidCollectedCount?: number;
+}
+
+export interface HistoricalMonthDataset {
+  monthKey: string; // e.g. '2026-04'
+  label: string; // e.g. 'Apr 2026'
+  source: 'pdf_baseline' | 'excel_import' | 'live_aers' | 'snapshot_archive';
+  isLiveMonth?: boolean;
+  updatedAt?: string;
+  officers: HistoricalOfficerMonthMetrics[];
 }
 
 export interface NotificationPreferences {
@@ -725,6 +809,7 @@ export interface BackupPayload {
   openingBaseline?: OpeningOfficerBaseline | null;
   staffAssignments?: StaffAssignedContract[];
   uploadHistory?: FileUploadHistoryEntry[];
+  historicalMonths?: HistoricalMonthDataset[];
   weeklyBackupSchedule?: WeeklyBackupSchedule;
   notificationPrefs: NotificationPreferences;
 }

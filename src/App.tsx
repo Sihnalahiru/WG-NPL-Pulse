@@ -8,6 +8,7 @@ import {
   BellRing,
   Briefcase,
   Building2,
+  CalendarRange,
   Camera,
   CheckCircle2,
   Cloud,
@@ -45,6 +46,7 @@ import { FbIncentivePanel } from './components/FbIncentivePanel';
 import strategyHeroImg from './assets/images/finance_strategy_hero_1795684833730.jpg';
 import { KpiStrip } from './components/KpiStrip';
 import { MobileNavigationShell } from './components/MobileNavigationShell';
+import { MonthlyProductPerformancePanel } from './components/MonthlyProductPerformancePanel';
 import { NextMonthBorderlineCardsPanel } from './components/NextMonthBorderlineCardsPanel';
 import { OfficeTypeBreakdownPanel } from './components/OfficeTypeBreakdownPanel';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
@@ -65,6 +67,7 @@ import type {
   BackupPayload,
   CompactContractSnapshot,
   FileUploadHistoryEntry,
+  HistoricalMonthDataset,
   MonthlySnapshot,
   MrpEnrichment,
   MrpPaymentMonth,
@@ -94,6 +97,7 @@ import {
   parseAersWorkbook,
   playAlertChime,
 } from './utils/recoveryEngine';
+import { buildOfficerMonthlyPerfMap } from './utils/historicalPerformanceEngine';
 import type { ParsedAersResult } from './utils/recoveryEngine';
 import {
   clearActivePortfolioIDB,
@@ -121,6 +125,7 @@ const STORAGE_KEYS = {
   SNAPSHOTS: 'wg_v2_monthly_snapshots',
   STAFF_ASSIGNMENTS: 'wg_v2_staff_assignments',
   UPLOAD_HISTORY: 'wg_v2_upload_history',
+  HISTORICAL_MONTHS: 'wg_v2_historical_months',
   WEEKLY_BACKUP: 'wg_v2_weekly_backup_schedule',
   NOTIF_PREFS: 'wg_v2_notification_prefs',
   THEME: 'wg_v2_theme',
@@ -1029,6 +1034,13 @@ export default function App() {
     return found ? sanitizeUploadHistoryList(value) : [];
   });
 
+  const [uploadedHistoricalMonths, setUploadedHistoricalMonths] = useState<
+    HistoricalMonthDataset[]
+  >(() => {
+    const { found, value } = readJsonStorageSafe(STORAGE_KEYS.HISTORICAL_MONTHS);
+    return found && Array.isArray(value) ? (value as HistoricalMonthDataset[]) : [];
+  });
+
   const [notifPrefs, setNotifPrefs] = useState<NotificationPreferences>(() =>
     readObjectStorage<NotificationPreferences>(STORAGE_KEYS.NOTIF_PREFS, {
       enabled: true,
@@ -1302,6 +1314,10 @@ export default function App() {
             setUploadHistory(sanitizeUploadHistoryList(cloud.uploadHistory));
           }
 
+          if (Array.isArray(cloud.historicalMonths)) {
+            setUploadedHistoricalMonths(cloud.historicalMonths);
+          }
+
           setAnimKey((k) => k + 1);
           const isLiveBackgroundPush = Boolean(options?.background && wasAlreadySynced);
           if (!silent || isLiveBackgroundPush || totalDropped > 0) {
@@ -1405,6 +1421,7 @@ export default function App() {
     monthlySnapshots?: MonthlySnapshot[];
     staffAssignments?: StaffAssignedContract[];
     uploadHistory?: FileUploadHistoryEntry[];
+    historicalMonths?: HistoricalMonthDataset[];
   }) => {
     const ghToken = (await hydratePermanentGithubToken()).trim();
     const onGithubPages =
@@ -1430,6 +1447,7 @@ export default function App() {
       monthlySnapshots: override?.monthlySnapshots ?? monthlySnapshots,
       staffAssignments: override?.staffAssignments ?? staffAssignmentsRef.current,
       uploadHistory: override?.uploadHistory ?? uploadHistory,
+      historicalMonths: override?.historicalMonths ?? uploadedHistoricalMonths,
     };
 
     const result = await publishLiveCloudData(
@@ -1528,6 +1546,17 @@ export default function App() {
       // Ignore
     }
   }, [uploadHistory]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEYS.HISTORICAL_MONTHS,
+        JSON.stringify(uploadedHistoricalMonths),
+      );
+    } catch {
+      // Ignore
+    }
+  }, [uploadedHistoricalMonths]);
 
   useEffect(() => {
     try {
@@ -1958,12 +1987,20 @@ export default function App() {
 
     // Daily-keyed snapshot: same-day hourly uploads overwrite today's snapshot in place;
     // keep only the latest 45 lightweight daily summary rows (no multi-MB file accumulation).
-    const dailySnapshot = buildDailyAersSnapshot(
+    const baseDailySnapshot = buildDailyAersSnapshot(
       cleanParsedRecords,
       stampedMeta,
       refreshedStaffAssignments,
       nextCompactLookup,
     );
+    const dailySnapshot: MonthlySnapshot = {
+      ...baseDailySnapshot,
+      officerMonthlyPerf: buildOfficerMonthlyPerfMap(
+        cleanParsedRecords,
+        stampedMeta,
+        nextCompactLookup,
+      ),
+    };
     const existingIdx = monthlySnapshots.findIndex(
       (s) => s.snapshotDate === dailySnapshot.snapshotDate,
     );
@@ -2307,6 +2344,7 @@ export default function App() {
       openingBaseline,
       staffAssignments,
       uploadHistory,
+      historicalMonths: uploadedHistoricalMonths,
       weeklyBackupSchedule: updatedSchedule,
       notificationPrefs: notifPrefs,
     };
@@ -2432,6 +2470,10 @@ export default function App() {
         nextStaff = staffReport.data;
         setStaffAssignments(nextStaff);
         totalDropped += staffReport.droppedCount;
+      }
+
+      if (Array.isArray(parsed.historicalMonths)) {
+        setUploadedHistoricalMonths(parsed.historicalMonths);
       }
 
       if (isPlainObject(parsed.notificationPrefs)) {
@@ -2587,6 +2629,41 @@ export default function App() {
     );
   };
 
+  const handleImportHistoricalMonths = async (
+    importedMonths: HistoricalMonthDataset[],
+    _fileName: string,
+  ) => {
+    const mergedMap = new Map<string, HistoricalMonthDataset>(
+      uploadedHistoricalMonths.map((m) => [m.monthKey, m]),
+    );
+    for (const m of importedMonths) {
+      const existing = mergedMap.get(m.monthKey);
+      if (!existing) {
+        mergedMap.set(m.monthKey, m);
+      } else {
+        const offMap = new Map(
+          existing.officers.map((o) => [o.officer.toLowerCase(), o]),
+        );
+        for (const inc of m.officers) {
+          const prev = offMap.get(inc.officer.toLowerCase());
+          offMap.set(inc.officer.toLowerCase(), prev ? { ...prev, ...inc } : inc);
+        }
+        mergedMap.set(m.monthKey, {
+          ...existing,
+          ...m,
+          officers: Array.from(offMap.values()),
+        });
+      }
+    }
+    const nextHistorical = Array.from(mergedMap.values()).sort((a, b) =>
+      a.monthKey.localeCompare(b.monthKey),
+    );
+    setUploadedHistoricalMonths(nextHistorical);
+    await pushToLiveCloudIfConfigured({ historicalMonths: nextHistorical }).catch(
+      () => {},
+    );
+  };
+
   const handleAuthorizedReset = async () => {
     if (!adminToken) {
       throw new Error('Admin login is required to reset the application.');
@@ -2599,6 +2676,7 @@ export default function App() {
     setMonthlySnapshots([]);
     setStaffAssignments([]);
     setUploadHistory([]);
+    setUploadedHistoricalMonths([]);
     setSelectedOfficer('ALL');
     clearActivePortfolioIDB().catch(() => {});
     writeCompactLookupToIDB({}).catch(() => {});
@@ -2610,6 +2688,7 @@ export default function App() {
     localStorage.removeItem(STORAGE_KEYS.SNAPSHOTS);
     localStorage.removeItem(STORAGE_KEYS.STAFF_ASSIGNMENTS);
     localStorage.removeItem(STORAGE_KEYS.UPLOAD_HISTORY);
+    localStorage.removeItem(STORAGE_KEYS.HISTORICAL_MONTHS);
 
     await pushToLiveCloudIfConfigured({
       aersRecords: [],
@@ -2620,6 +2699,7 @@ export default function App() {
       monthlySnapshots: [],
       staffAssignments: [],
       uploadHistory: [],
+      historicalMonths: [],
     }).catch(() => {});
 
     showToast(
@@ -2679,6 +2759,12 @@ export default function App() {
       badge: worstCount > 0 ? worstCount : undefined,
     },
     {
+      id: 'product_history',
+      label: t('breadcrumbProductHistory'),
+      shortLabel: t('navProductHistory'),
+      icon: <CalendarRange className="w-4 h-4 shrink-0" />,
+    },
+    {
       id: 'alerts',
       label: t('breadcrumbAlerts'),
       shortLabel: t('navAlerts'),
@@ -2730,6 +2816,7 @@ export default function App() {
     below_three: t('breadcrumbBelowThree'),
     borderline: t('breadcrumbBorderline'),
     worst: t('breadcrumbWorst'),
+    product_history: t('breadcrumbProductHistory'),
     alerts: t('breadcrumbAlerts'),
     rewards: t('breadcrumbRewards'),
     fb_incentive: t('breadcrumbFbIncentive'),
@@ -3211,6 +3298,15 @@ export default function App() {
                         <Trophy className="w-3.5 h-3.5 text-amber-300" />
                         {t('navRewards')}
                       </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setActiveNav('product_history')}
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white transition-all whitespace-nowrap"
+                      >
+                        <CalendarRange className="w-3.5 h-3.5 text-red-300" />
+                        {t('navProductHistory')}
+                      </button>
                     </div>
                   </div>
 
@@ -3319,6 +3415,7 @@ export default function App() {
                 aersRecords={aersRecords}
                 aersMeta={aersMeta}
                 mrpMap={mrpMap}
+                compactLookup={compactLookup}
               />
             </SectionSafeBoundary>
           )}
@@ -3350,6 +3447,22 @@ export default function App() {
               <WorstCasePanel
                 aersRecords={visibleAersRecords}
                 mrpMap={mrpMap}
+              />
+            </SectionSafeBoundary>
+          )}
+
+          {activeNav === 'product_history' && (
+            <SectionSafeBoundary name="Product & Officer Monthly Performance" resetKey={animKey}>
+              <MonthlyProductPerformancePanel
+                aersRecords={aersRecords}
+                aersMeta={aersMeta}
+                compactLookup={compactLookup}
+                monthlySnapshots={monthlySnapshots}
+                uploadedHistoricalMonths={uploadedHistoricalMonths}
+                isDark={isDark}
+                isAdmin={isAdmin}
+                onImportHistoricalMonths={handleImportHistoricalMonths}
+                onNotify={showToast}
               />
             </SectionSafeBoundary>
           )}
@@ -3458,6 +3571,7 @@ export default function App() {
                     aersRecords={aersRecords}
                     aersMeta={aersMeta}
                     mrpMap={mrpMap}
+                    compactLookup={compactLookup}
                     monthlySnapshots={monthlySnapshots}
                     isDark={isDark}
                   />

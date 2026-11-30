@@ -13,6 +13,7 @@ import { BarChart3, CalendarRange, Search, ShieldCheck, Users } from 'lucide-rea
 import type {
   AersMetadata,
   AersRecord,
+  CompactContractSnapshot,
   MonthlySnapshot,
   MrpEnrichment,
 } from '../types/recovery';
@@ -32,6 +33,7 @@ interface BmPortfolioAnalyticsPanelProps {
   aersRecords: AersRecord[];
   aersMeta?: AersMetadata | null;
   mrpMap?: Map<string, MrpEnrichment>;
+  compactLookup?: Record<string, CompactContractSnapshot>;
   monthlySnapshots: MonthlySnapshot[];
   isDark: boolean;
 }
@@ -40,6 +42,7 @@ export function BmPortfolioAnalyticsPanel({
   aersRecords,
   aersMeta,
   mrpMap,
+  compactLookup,
   monthlySnapshots,
   isDark,
 }: BmPortfolioAnalyticsPanelProps) {
@@ -609,6 +612,7 @@ export function BmPortfolioAnalyticsPanel({
         aersRecords={aersRecords}
         aersMeta={aersMeta ?? null}
         mrpMap={mrpMap}
+        compactLookup={compactLookup}
       />
 
       {/* Visual Next-Month Borderline Risk Cards with Per-Officer Filters */}

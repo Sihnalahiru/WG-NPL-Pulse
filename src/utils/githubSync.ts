@@ -3,6 +3,7 @@ import type {
   AersRecord,
   CompactContractSnapshot,
   FileUploadHistoryEntry,
+  HistoricalMonthDataset,
   MonthlySnapshot,
   MrpEnrichment,
   OpeningOfficerBaseline,
@@ -392,6 +393,7 @@ export interface LiveCloudPayload {
   monthlySnapshots: MonthlySnapshot[];
   staffAssignments?: StaffAssignedContract[];
   uploadHistory?: FileUploadHistoryEntry[];
+  historicalMonths?: HistoricalMonthDataset[];
 }
 
 export interface ServerGithubStatus {
