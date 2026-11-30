@@ -71,19 +71,19 @@ const BM_SHEET_BELOW3_TARGETS: Record<
     target200: number;
   }
 > = {
-  rameshl: { role: 'MO', actual: 2808808, target100: 3779922, target150: 3836148, target200: 3892375 },
-  madurangab: { role: 'MO', actual: 4257199, target100: 5657834, target150: 5753152, target200: 5848469 },
+  rameshl: { role: 'MO', actual: 3163257, target100: 3779922, target150: 3836148, target200: 3892375 },
+  madurangab: { role: 'MO', actual: 4689355, target100: 5657834, target150: 5753152, target200: 5848469 },
   ravishanw: { role: 'MO', actual: 0, target100: 0, target150: 0, target200: 0 },
-  kavidik: { role: 'MO', actual: 728456, target100: 1056704, target150: 1080190, target200: 1103676 },
-  shanukama: { role: 'MO-MF', actual: 2281184, target100: 3376162, target150: 3426915, target200: 3477668 },
-  darshikasa: { role: 'MO-MF', actual: 1907023, target100: 2490765, target150: 2523712, target200: 2556658 },
+  kavidik: { role: 'MO', actual: 737267, target100: 1056704, target150: 1080190, target200: 1103676 },
+  shanukama: { role: 'MO-MF', actual: 2491912, target100: 3376162, target150: 3426915, target200: 3477668 },
+  darshikasa: { role: 'MO-MF', actual: 2093908, target100: 2490765, target150: 2523712, target200: 2556658 },
   mihirangah: { role: 'MO-MF', actual: 203838, target100: 225210, target150: 225147, target200: 225084 },
   tharushadi: { role: 'MO-MF', actual: 0, target100: 0, target150: 0, target200: 0 },
-  kavishkat: { role: 'MO-MF', actual: 1796099, target100: 2346696, target150: 2399291, target200: 2451886 },
+  kavishkat: { role: 'MO-MF', actual: 1927258, target100: 2346696, target150: 2399291, target200: 2451886 },
   upekshag: { role: 'MO-MF', actual: 0, target100: 0, target150: 0, target200: 0 },
   shanilkad: { role: 'MO-MF', actual: 0, target100: 0, target150: 0, target200: 0 },
-  madusankal: { role: 'RO', actual: 4137941, target100: 5240636, target150: 5452327, target200: 5664018 },
-  shadeeshan: { role: 'RO', actual: 7173800, target100: 9359420, target150: 9555873, target200: 9752325 },
+  madusankal: { role: 'RO', actual: 4604728, target100: 5240636, target150: 5452327, target200: 5664018 },
+  shadeeshan: { role: 'RO', actual: 7853337, target100: 9359420, target150: 9555873, target200: 9752325 },
 };
 
 const TARGET_LEVEL_STORAGE_KEY = 'wg_below3_level_mode_v1';
