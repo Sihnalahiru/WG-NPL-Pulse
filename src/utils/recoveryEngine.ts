@@ -124,12 +124,6 @@ export function getNormalizedOfficerRole(
   return 'OTHER';
 }
 
-/**
- * Strict Commercial Credit Officer Identification Rule:
- * - Office Type = RO -> identify contract strictly under Recovery Officer (RO)
- * - Office Type = MO -> identify contract strictly under Marketing Officer (MO)
- * Only falls back if Office Type itself is blank/unspecified.
- */
 export function getOfficerByOfficeType(rec: {
   officeType?: string;
   marketingOfficer?: string;
@@ -165,12 +159,6 @@ export interface BranchPortfolioTotals {
   isFromBmSnapshot: boolean;
 }
 
-/**
- * Authoritative Branch & Officer Portfolio Totals resolver.
- * Always prioritizes full-branch `bmBranchSnapshot` (reconciled from BM Dashboard + full AERS)
- * instead of falling back to the NPL/Borderline-only `aersRecords` subset.
- * Works both for the entire branch (`selectedOfficer === 'ALL'`) AND for a single RO/MO officer.
- */
 export function getBranchPortfolioTotals(
   aersMeta: AersMetadata | null | undefined,
   aersRecords: AersRecord[] = [],
@@ -282,7 +270,6 @@ export function getBranchPortfolioTotals(
     };
   }
 
-  // Full branch resolution
   const roMoSum = roContractsCount + moContractsCount;
   const metaFullFallback =
     (aersMeta?.totalContractsCount || aersRecords.length) +
@@ -425,7 +412,6 @@ export function formatCurrencyRs(amount: number): string {
   })}`;
 }
 
-// Always show exact comma-separated amount (e.g. Rs. 310,000) across the entire app instead of K/M abbreviations
 export function formatCompactRs(amount: number): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   const hasDecimals = Math.abs(safe % 1) >= 0.005;
@@ -750,10 +736,6 @@ const MONTH_NAME_MAP: Record<string, number> = {
   december: 12,
 };
 
-/**
- * Normalizes any Excel date (Date instance, Excel serial, D-MMM-YY e.g. "4-Oct-25" / "20-Nov-26",
- * YYYY-MM-DD, DD/MM/YYYY) into canonical "YYYY-MM-DD" when valid, or trimmed string fallback.
- */
 export function normalizeDateToIso(val: unknown): string {
   if (val === null || val === undefined || val === '') return '';
   if (val instanceof Date && !Number.isNaN(val.getTime())) {
@@ -773,13 +755,11 @@ export function normalizeDateToIso(val: unknown): string {
     return '';
   }
 
-  // ISO YYYY-MM-DD or YYYY/MM/DD
   const isoMatch = str.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
   if (isoMatch) {
     return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
   }
 
-  // D-MMM-YY or DD-MMM-YYYY (e.g. "4-Oct-25", "29-Nov-26", "04-Oct-2025", "20 Nov 26")
   const mmmMatch = str.match(/^(\d{1,2})[-\s/]([A-Za-z]{3,9})[-\s/,]*(\d{2,4})/);
   if (mmmMatch) {
     const day = Number(mmmMatch[1]);
@@ -793,7 +773,6 @@ export function normalizeDateToIso(val: unknown): string {
     }
   }
 
-  // MMM-DD-YY or MMM DD, YYYY (e.g. "Nov 29, 2026", "Nov-29-26")
   const mdyTextMatch = str.match(/^([A-Za-z]{3,9})[-\s/]+(\d{1,2})[-\s/,]*(\d{2,4})/);
   if (mdyTextMatch) {
     const monthNum = MONTH_NAME_MAP[mdyTextMatch[1].toLowerCase()];
@@ -807,7 +786,6 @@ export function normalizeDateToIso(val: unknown): string {
     }
   }
 
-  // DD/MM/YYYY or DD-MM-YYYY
   const dmyMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})/);
   if (dmyMatch) {
     let yearNum = Number(dmyMatch[3]);
@@ -816,7 +794,6 @@ export function normalizeDateToIso(val: unknown): string {
     }
     const p1 = Number(dmyMatch[1]);
     const p2 = Number(dmyMatch[2]);
-    // Assume D/M/Y unless middle token > 12
     const day = p2 > 12 ? p2 : p1;
     const month = p2 > 12 ? p1 : p2;
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
@@ -831,9 +808,6 @@ function parseExcelDate(val: unknown): string {
   return normalizeDateToIso(val);
 }
 
-/**
- * Extracts active report month ("YYYY-MM") from AersMetadata (Excel Printed Date -> System Date -> UploadedAt -> Today).
- */
 export function getActiveReportMonthKey(aersMeta?: AersMetadata | null): string {
   if (aersMeta?.excelPrintedDateTime) {
     const iso = normalizeDateToIso(aersMeta.excelPrintedDateTime);
@@ -848,11 +822,6 @@ export function getActiveReportMonthKey(aersMeta?: AersMetadata | null): string 
   return getTodayISO().slice(0, 7);
 }
 
-/**
- * Evaluates whether a contract has received a payment during the target month (`selectedMonth` = YYYY-MM).
- * Strictly parses `LAST PAYMENT DATE` first; only uses report-month `totalCollection` / `lastPaidAmount`
- * when viewing the active report month (so prior months' old dates never falsely show as Paid in Nov/Dec).
- */
 export function isContractPaidInMonth(params: {
   lastPayDate?: string;
   totalCollection?: number;
@@ -876,7 +845,6 @@ export function isContractPaidInMonth(params: {
     return true;
   }
 
-  // Check MRP monthly matrix slot when viewing a historical 2026 Jan-Oct month
   if (mrp?.paymentPattern?.length && /^\d{4}-\d{2}$/.test(selectedMonth)) {
     const slotMatch = mrp.paymentPattern.find(
       (p) => p.dateKey.slice(0, 7) === selectedMonth && p.status === 'PAID',
@@ -884,12 +852,10 @@ export function isContractPaidInMonth(params: {
     if (slotMatch) return true;
   }
 
-  // If LAST PAYMENT DATE is explicitly from a different month (e.g. Oct while viewing Nov), do not override with collection
   if (hasExplicitMonth) {
     return false;
   }
 
-  // Fallback for the active report month only when LAST PAYMENT DATE is missing/unpopulated
   const isReportMonth = !activeReportMonth || activeReportMonth === selectedMonth;
   if (isReportMonth && (totalCollection > 0 || lastPaidAmount > 0)) {
     return true;
@@ -1045,7 +1011,7 @@ function parseAersRows(
 
   const colIndex = new Map<string, number>();
   rawHeaders.forEach((h, idx) => {
-    if (h) colIndex.set(h, idx);
+    if (h && !colIndex.has(h)) colIndex.set(h, idx);
   });
 
   const getCell = (row: unknown[], ...keys: string[]): unknown => {
@@ -1102,7 +1068,7 @@ function parseAersRows(
       normRole === 'RO' ? 'RO' : normRole === 'MO' ? 'MO' : rawOfficeType;
 
     const normalizedNo = extractContractNoFromMrpCell(contractNoRaw);
-    if (!normalizedNo) continue;
+    if (!normalizedNo || normalizedNo.length < 5) continue;
 
     const record: AersRecord = {
       no: String(getCell(row, 'no') ?? '').trim(),
@@ -1111,10 +1077,14 @@ function parseAersRows(
       contractDate: parseExcelDate(getCell(row, 'contract_date', 'contract date')),
       opAge: parseNumeric(getCell(row, 'op_age', 'op age', 'opening age')),
       currentAge: parseNumeric(getCell(row, 'current_age', 'current age')),
-      opBalDebtor: parseNumeric(getCell(row, 'op_bal_debtor', 'op bal debtor', 'opening debtor')),
-      closingDebtor: parseNumeric(getCell(row, 'closing_debtor', 'closing debtor')),
-      dueBudgetMonth: parseNumeric(getCell(row, 'due_budget_month', 'due budget month')),
-      currentMonthDue: parseNumeric(getCell(row, 'current_month_due', 'current month due')),
+      opBalDebtor: parseNumeric(
+        getCell(row, 'op_bal_debtor', 'op bal debtor', 'opening debtor', 'op debtor', 'op_debtor'),
+      ),
+      closingDebtor: parseNumeric(
+        getCell(row, 'closing_debtor', 'closing debtor', 'debtor', 'cur debtor', 'current debtor'),
+      ),
+      dueBudgetMonth: parseNumeric(getCell(row, 'due_budget_month', 'due budget month', 'due budget')),
+      currentMonthDue: parseNumeric(getCell(row, 'current_month_due', 'current month due', 'current due')),
       totalCollection: parseNumeric(getCell(row, 'total_collection', 'total collection')),
       cashColl: parseNumeric(getCell(row, 'cash_coll', 'cash coll')),
       capitalOutstanding: parseNumeric(getCell(row, 'capital_outstanding', 'capital outstanding')),
@@ -1122,7 +1092,7 @@ function parseAersRows(
         getCell(row, 'capital_arrears', 'capital arrears', 'cap_arrears'),
       ),
       interestInSuspense: parseNumeric(getCell(row, 'interest in suspense', 'interest_in_suspense')),
-      actualDpd: parseNumeric(getCell(row, 'actual_dpd', 'actual dpd', 'dpd')),
+      actualDpd: parseNumeric(getCell(row, 'actual_dpd', 'actual dpd', 'current dpd', 'dpd')),
       monthEndForecastDpd: parseNumeric(getCell(row, 'month_end_forecast_dpd', 'month end forecast dpd')),
       minAmountToReverseNpl: parseNumeric(
         getCell(row, 'min_amount_to_reverse_npl', 'min amount to reverse npl'),
@@ -1335,7 +1305,9 @@ function parseMrpSheet(rows: unknown[][]): {
       .replace(/[\s\u00A0\r\n]+/g, ' ')
       .trim()
       .toLowerCase();
-    if (norm) headerIndex.set(norm, idx);
+    if (norm && !headerIndex.has(norm)) {
+      headerIndex.set(norm, idx);
+    }
     const slot = matchPaymentMonthSlot(cell);
     if (slot) paymentColMap.set(idx, slot);
   });
@@ -1370,18 +1342,20 @@ function parseMrpSheet(rows: unknown[][]): {
     const row = rows[r] || [];
     const contractRaw = getVal(
       row,
-      'contract no',
-      'contract_no',
       'contract no. link',
       'contract no link',
       'contract_no_link',
+      'contract no',
+      'contract_no',
       'contract number',
     );
     if (!contractRaw || /^(total|grand\s*total|sub\s*total)$/i.test(contractRaw)) {
       continue;
     }
     const contractNo = extractContractNoFromMrpCell(contractRaw);
-    if (!contractNo || contractNo.length < 4) continue;
+    if (!contractNo || contractNo.length < 5 || !/[A-Z0-9]{5,}/i.test(contractNo)) {
+      continue;
+    }
 
     const paymentByMonth = new Map<number, MrpPaymentMonth>();
     paymentColMap.forEach((slot, colIdx) => {
@@ -1446,13 +1420,37 @@ function parseMrpSheet(rows: unknown[][]): {
       ) || (mrpLastPayRegexIdx >= 0 && mrpLastPayRegexIdx < row.length ? row[mrpLastPayRegexIdx] : '');
     const lastPayIso = rawLastPay !== '' ? normalizeDateToIso(rawLastPay) : '';
     const rawCurrentAge = getCellRaw(row, 'current age', 'current_age');
-    const rawOpAge = getCellRaw(row, 'op age', 'op_age', 'opening age');
-    const rawOpDebtor = getCellRaw(row, 'op bal debtor', 'op_bal_debtor', 'opening debtor');
-    const rawClosingDebtor = getCellRaw(row, 'closing debtor', 'closing_debtor');
-    const rawDue = getCellRaw(row, 'due budget month', 'due_budget_month', 'current month due', 'current_month_due');
+    const rawOpAge = getCellRaw(row, 'op age', 'op_age', 'opening age', 'arrears age opening');
+
+    // MRP Excel Columns AT ("DEBTOR") and AV ("OP Debtor")
+    const rawOpDebtor = getCellRaw(
+      row,
+      'op debtor',
+      'op_debtor',
+      'op bal debtor',
+      'op_bal_debtor',
+      'opening debtor',
+    );
+    const rawClosingDebtor = getCellRaw(
+      row,
+      'debtor',
+      'closing debtor',
+      'closing_debtor',
+      'current debtor',
+    );
+
+    const rawDue = getCellRaw(
+      row,
+      'due budget',
+      'due budget month',
+      'due_budget_month',
+      'current due',
+      'current month due',
+      'current_month_due',
+    );
     const rawColl = getCellRaw(row, 'total collection', 'total_collection');
-    const rawLastPaid = getCellRaw(row, 'last paid amount', 'last_paid_amount');
-    const rawDpd = getCellRaw(row, 'actual dpd', 'actual_dpd', 'dpd');
+    const rawLastPaid = getCellRaw(row, 'last paid amount', 'last_paid_amount', 'promised amount');
+    const rawDpd = getCellRaw(row, 'current dpd', 'actual dpd', 'actual_dpd', 'dpd');
     const rawOpNpl = getCellRaw(row, 'op npl', 'op_npl');
     const rawNpl = getCellRaw(row, 'npl');
     const rawOffType = getVal(row, 'officer type', 'officer_type', 'office type', 'office_type');
@@ -1461,20 +1459,39 @@ function parseMrpSheet(rows: unknown[][]): {
     const rawAssignEff = getCellRaw(row, 'assign officer efforts', 'assign_officer_efforts');
     const rawTotalEff = getCellRaw(row, 'total efforts', 'total_efforts');
 
+    const opDebtorVal = rawOpDebtor !== '' ? parseNumeric(rawOpDebtor) : undefined;
+    const closingDebtorVal = rawClosingDebtor !== '' ? parseNumeric(rawClosingDebtor) : undefined;
+    const explicitCollVal = rawColl !== '' ? parseNumeric(rawColl) : undefined;
+
+    // Estimate payment from (OP Debtor - DEBTOR) when explicit collection column is absent
+    const derivedPaymentFromDebtor =
+      opDebtorVal !== undefined && closingDebtorVal !== undefined && opDebtorVal > closingDebtorVal
+        ? Math.round((opDebtorVal - closingDebtorVal) * 100) / 100
+        : 0;
+    const resolvedCollection =
+      explicitCollVal !== undefined && explicitCollVal > 0
+        ? explicitCollVal
+        : derivedPaymentFromDebtor;
+
     const supEntry: MrpSupplementalData = {
       cusName: getVal(row, 'customer name', 'cus_name', 'customer_name') || undefined,
       lastPayDate: lastPayIso || undefined,
-      lastPaidAmount: rawLastPaid !== '' ? parseNumeric(rawLastPaid) : undefined,
+      lastPaidAmount:
+        rawLastPaid !== '' ? parseNumeric(rawLastPaid) : derivedPaymentFromDebtor || undefined,
       currentAge: rawCurrentAge !== '' ? parseNumeric(rawCurrentAge) : undefined,
       opAge: rawOpAge !== '' ? parseNumeric(rawOpAge) : undefined,
-      opBalDebtor: rawOpDebtor !== '' ? parseNumeric(rawOpDebtor) : undefined,
-      closingDebtor: rawClosingDebtor !== '' ? parseNumeric(rawClosingDebtor) : undefined,
+      opBalDebtor: opDebtorVal,
+      closingDebtor: closingDebtorVal,
       dueBudgetMonth: rawDue !== '' ? parseNumeric(rawDue) : undefined,
-      totalCollection: rawColl !== '' ? parseNumeric(rawColl) : undefined,
+      totalCollection: resolvedCollection,
       actualDpd: rawDpd !== '' ? parseNumeric(rawDpd) : undefined,
       opNpl: rawOpNpl !== '' ? parseNumeric(rawOpNpl) : undefined,
       npl: rawNpl !== '' ? parseNumeric(rawNpl) : undefined,
-      officeType: rawOffType ? (getNormalizedOfficerRole(rawOffType) === 'OTHER' ? rawOffType : getNormalizedOfficerRole(rawOffType)) : undefined,
+      officeType: rawOffType
+        ? getNormalizedOfficerRole(rawOffType) === 'OTHER'
+          ? rawOffType
+          : getNormalizedOfficerRole(rawOffType)
+        : undefined,
       marketingOfficer: rawMo || undefined,
       recoveryOfficer: rawRo || undefined,
       assignOfficerEfforts: rawAssignEff !== '' ? parseNumeric(rawAssignEff) : undefined,
@@ -1601,7 +1618,6 @@ function parseAmountWithMillionHint(raw: unknown, headerHint = ''): number | nul
   }
   const str = String(raw).trim();
   if (!str || str === '-' || str === '—') return null;
-  // Support accounting parentheses e.g. "(8,450,000.00)" => negative
   const isAccountingNeg = /^\(.*\)$/.test(str);
   const unwrapped = isAccountingNeg ? str.slice(1, -1).trim() : str;
   const hasMillionSuffix =
@@ -1643,7 +1659,6 @@ function parseBmDashboardBelowThree(
     const lower = cleaned.toLowerCase();
     const direct = knownOfficers.get(lower);
     if (direct) return { ...direct, matchedKnown: true };
-    // Partial / token match against known AERS officers (e.g. "Madusanka L" -> "madusankal")
     const compact = lower.replace(/[^a-z0-9]/g, '');
     for (const [k, val] of knownOfficers.entries()) {
       const kc = k.replace(/[^a-z0-9]/g, '');
@@ -1721,7 +1736,9 @@ function parseBmDashboardBelowThree(
         hits += 1;
       } else if (
         map.paidCountCol === undefined &&
-        /(paid\s*(acct|cont|no|cnt)|^paid$|^paid\s*count$|paid\s*cont)/i.test(hl) &&
+        /(paid\s*(acct|cont|no|cnt)|^paid$|^paid\s*count$|paid\s*cont)/i.test(
+          hl,
+        ) &&
         !/not\s*paid|unpaid|amt|amount|rs|val/i.test(hl)
       ) {
         map.paidCountCol = c;
@@ -1818,7 +1835,6 @@ function parseBmDashboardBelowThree(
     return null;
   };
 
-  // Extract best text label scoped strictly to the table's horizontal block (never reads unrelated Col A of side-by-side tables)
   const extractRowLabel = (
     drow: unknown[],
     cols: ColMap,
@@ -1852,7 +1868,6 @@ function parseBmDashboardBelowThree(
   let bestNeededCount: number | undefined;
   let bestOfficers: BmDashboardBelowThreeExtracted['byOfficer'] = [];
 
-  // Locate every cell mentioning "Below 3" across the entire BM Dashboard sheet
   const anchorCells: { r: number; c: number; text: string; isBelow3Coll: boolean }[] = [];
   for (let r = 0; r < rows.length; r++) {
     const row = rows[r] || [];
@@ -1866,7 +1881,6 @@ function parseBmDashboardBelowThree(
   }
 
   for (const anchor of anchorCells) {
-    // Bottom-of-sheet "Below 3 Collection" report gets priority over incidental top-of-sheet mentions
     const bottomBonus = anchor.r >= Math.floor(rows.length * 0.45) ? 20 : 0;
     const titleBonus = anchor.isBelow3Coll ? 30 : 0;
 
@@ -1914,7 +1928,6 @@ function parseBmDashboardBelowThree(
         }
         blankStreak = 0;
 
-        // Track stacked RO / MO section dividers inside the Below 3 table
         if (tVal === null && cVal === null && rawLabel) {
           if (/^(ro|recovery\s*officers?)\b/i.test(rawLabel)) {
             activeSectionRole = 'RO';
@@ -1926,7 +1939,6 @@ function parseBmDashboardBelowThree(
           }
         }
 
-        // Stop if we hit an unrelated new section header after already reading rows
         if (
           (localOfficers.size > 0 || grandTotalRow !== null) &&
           tVal === null &&
@@ -1995,7 +2007,6 @@ function parseBmDashboardBelowThree(
           continue;
         }
 
-        // Skip secondary header rows (e.g., stacked MO section header) or age-bucket labels
         const isSectionDivider =
           /^(ro|mo|officer|recovery\s*officers?|marketing\s*officers?|name|age|bucket|\[[a-i]\])/i.test(
             rawLabel,
@@ -2060,14 +2071,12 @@ function parseBmDashboardBelowThree(
       const officerSumTarget = officersList.reduce((s, o) => s + o.targetAmount, 0);
       const officerSumCollected = officersList.reduce((s, o) => s + o.collectedAmount, 0);
 
-      // Determine authoritative total for this table
       let candidateTarget = grandTotalRow?.target ?? 0;
       let candidateCollected = grandTotalRow?.collected ?? 0;
       let candidateVariance = grandTotalRow?.variance ?? null;
       let candidatePct = grandTotalRow?.pct ?? null;
 
       if (officersList.length >= 2 && officerSumTarget > candidateTarget * 1.15) {
-        // E.g. only an RO "Total" row was matched while both RO & MO officer rows were captured
         candidateTarget = officerSumTarget;
         candidateCollected = officerSumCollected;
         candidateVariance = null;
@@ -2107,7 +2116,6 @@ function parseBmDashboardBelowThree(
       if (tableFound) break;
     }
 
-    // Strategy 2: Summary row itself is "Below 3 Collection" with headers 1..8 rows ABOVE
     if (!tableFound) {
       for (let hr = anchor.r - 1; hr >= Math.max(0, anchor.r - 8); hr--) {
         const cols = detectHeaderCols(rows[hr] || [], rows[hr + 1]);
@@ -2151,7 +2159,6 @@ function parseBmDashboardBelowThree(
       }
     }
 
-    // Strategy 3: Key-value KPI block around anchor cell (Target / Collection / Variance / %)
     let kvTarget = 0;
     let kvCollected = 0;
     let kvPct: number | null = null;
@@ -2233,7 +2240,6 @@ function parseBmDashboardBelowThree(
     bestCollected = byOfficer.reduce((s, o) => s + o.collectedAmount, 0);
   }
 
-  // Auto-scale if values were stored in Millions without explicit "M" suffix (e.g., 32.45 and 23.80)
   if (bestTarget > 1 && bestTarget < 500 && bestCollected >= 0 && bestCollected < 500) {
     bestTarget = Math.round(bestTarget * 1_000_000);
     bestCollected = Math.round(bestCollected * 1_000_000);
@@ -2292,10 +2298,6 @@ interface BmDashboardPortfolioExtracted {
   officerOverrides: BmDashboardOfficerOverride[];
 }
 
-/**
- * Extracts authoritative RO / MO officer assigned counts and Branch Total Contracts
- * directly from the `BM Dashboard` sheet (in addition to `Below 3 Collection`).
- */
 function parseBmDashboardPortfolio(
   rows: unknown[][],
   knownOfficers: Map<string, { officer: string; role: 'RO' | 'MO' }>,
@@ -2338,7 +2340,6 @@ function parseBmDashboardPortfolio(
     const row = rows[r] || [];
     const cells = row.map((c) => String(c ?? '').trim());
 
-    // Look for RO / MO officer performance table headers (distinct from Below 3 table)
     for (let c = 0; c < cells.length; c++) {
       const txt = cells[c];
       if (!txt) continue;
@@ -2346,7 +2347,6 @@ function parseBmDashboardPortfolio(
       const isMoHeader = /^(mo|marketing\s*officer|mo\s*name|marketing\s*officers?)$/i.test(txt);
       if (!isRoHeader && !isMoHeader) continue;
 
-      // Skip if this table is actually the Below 3 Collection section
       const prevBanner = String(rows[Math.max(0, r - 1)]?.[c] ?? '') + ' ' + String(rows[Math.max(0, r - 2)]?.[c] ?? '');
       if (/below\s*[-–_]?\s*3|b\s*\/?\s*3/i.test(prevBanner)) continue;
 
@@ -2425,7 +2425,6 @@ function parseBmDashboardPortfolio(
       }
     }
 
-    // Detect explicit Branch Total Contracts KPI cell (e.g. "Total Contracts" | 1950)
     for (let c = 0; c < cells.length; c++) {
       const lower = cells[c].toLowerCase();
       if (/^(branch\s*)?total\s*(active\s*)?(contracts?|accounts?|portfolio)$/.test(lower)) {
@@ -2477,7 +2476,6 @@ function applyStrictNplUniverseFilter(
   let roPerformance = computeBmOfficerPerformance(allRecords, [], 'RO');
   let moPerformance = computeBmOfficerPerformance(allRecords, [], 'MO');
 
-  // Reconcile officer totals with verified BM Dashboard sheet figures if present
   if (bmDashboardPortfolio?.officerOverrides?.length) {
     const overrideMap = new Map<string, BmDashboardOfficerOverride>();
     for (const ov of bmDashboardPortfolio.officerOverrides) {
@@ -2569,7 +2567,6 @@ function applyStrictNplUniverseFilter(
     }
   }
 
-  // Ensure ANY contract present in MRP sheet (even if missing from Sheet1/AERS) is indexed into compactAllContracts
   if (mrpSupplementalMap && mrpSupplementalMap.size > 0) {
     for (const [normNo, sup] of mrpSupplementalMap.entries()) {
       if (!normNo) continue;
@@ -2595,8 +2592,18 @@ function applyStrictNplUniverseFilter(
           ...(sup.marketingOfficer ? { mo: sup.marketingOfficer } : {}),
           ...(sup.officeType ? { ot: sup.officeType } : {}),
         };
-      } else if (!prev.lp && sup.lastPayDate) {
-        prev.lp = sup.lastPayDate;
+      } else {
+        if (sup.lastPayDate && (!prev.lp || sup.lastPayDate >= prev.lp)) {
+          prev.lp = sup.lastPayDate;
+        }
+        if (sup.opBalDebtor !== undefined) prev.od = Math.round(sup.opBalDebtor);
+        if (sup.closingDebtor !== undefined) prev.cd = Math.round(sup.closingDebtor);
+        if (sup.totalCollection !== undefined && sup.totalCollection > 0) {
+          prev.co = Math.round(sup.totalCollection);
+        }
+        if (sup.lastPaidAmount !== undefined && sup.lastPaidAmount > 0) {
+          prev.la = Math.round(sup.lastPaidAmount);
+        }
       }
     }
   }
@@ -2637,8 +2644,11 @@ function sheetLooksLikeAersData(rows: unknown[][]): boolean {
       (h) =>
         h === 'CLOSING_DEBTOR' ||
         h === 'CLOSING DEBTOR' ||
+        h === 'DEBTOR' ||
+        h === 'OP DEBTOR' ||
         h === 'ACTUAL_DPD' ||
         h === 'ACTUAL DPD' ||
+        h === 'CURRENT DPD' ||
         h === 'CURRENT_AGE' ||
         h === 'CURRENT AGE' ||
         h === 'OP_AGE' ||
@@ -2677,7 +2687,6 @@ export function parseAersWorkbook(
     return rows;
   };
 
-  // Validate candidate contract sheets so empty/helper Sheet1 never blocks MRP or real data sheets
   const validCandidates: { name: string; rowCount: number; priority: number }[] = [];
   for (const candidate of workbook.SheetNames) {
     if (/bm.*dash|dashboard.*bm|interact/i.test(candidate)) continue;
@@ -2694,7 +2703,6 @@ export function parseAersWorkbook(
     if (dedicatedAers && dedicatedAers.rowCount >= 20) {
       aersSheetName = dedicatedAers.name;
     } else {
-      // Pick sheet with the most data rows (preferring higher priority only when row counts are comparable)
       validCandidates.sort((a, b) => {
         if (b.rowCount > a.rowCount * 1.5) return 1;
         if (a.rowCount > b.rowCount * 1.5) return -1;
@@ -2727,28 +2735,31 @@ export function parseAersWorkbook(
     }
     if (parsedMrp.supplementalMap.size > 0) {
       mrpSupplementalMap = parsedMrp.supplementalMap;
-      // Enrich missing or older fields (especially Column L LAST PAYMENT DATE, cusName, debtor, officer) from MRP sheet
       baseResult.records = baseResult.records.map((rec) => {
         const sup = parsedMrp.supplementalMap.get(normalizeContractNo(rec.contractNo));
         if (!sup) return rec;
         const resolvedLastPayDate =
-          sup.lastPayDate && (!rec.lastPayDate || sup.lastPayDate > rec.lastPayDate)
+          sup.lastPayDate && (!rec.lastPayDate || sup.lastPayDate >= rec.lastPayDate)
             ? sup.lastPayDate
             : rec.lastPayDate || sup.lastPayDate || '';
         return {
           ...rec,
-          cusName: rec.cusName || sup.cusName || rec.cusName,
+          cusName: sup.cusName || rec.cusName,
           lastPayDate: resolvedLastPayDate,
           lastPaidAmount:
-            rec.lastPaidAmount > 0 ? rec.lastPaidAmount : (sup.lastPaidAmount ?? rec.lastPaidAmount),
-          opBalDebtor:
-            rec.opBalDebtor > 0 ? rec.opBalDebtor : (sup.opBalDebtor ?? rec.opBalDebtor),
-          closingDebtor:
-            rec.closingDebtor > 0 ? rec.closingDebtor : (sup.closingDebtor ?? rec.closingDebtor),
+            sup.lastPaidAmount !== undefined && sup.lastPaidAmount > 0
+              ? sup.lastPaidAmount
+              : rec.lastPaidAmount,
+          opBalDebtor: sup.opBalDebtor ?? rec.opBalDebtor,
+          closingDebtor: sup.closingDebtor ?? rec.closingDebtor,
           dueBudgetMonth:
-            rec.dueBudgetMonth > 0 ? rec.dueBudgetMonth : (sup.dueBudgetMonth ?? rec.dueBudgetMonth),
+            sup.dueBudgetMonth !== undefined && sup.dueBudgetMonth > 0
+              ? sup.dueBudgetMonth
+              : rec.dueBudgetMonth,
           totalCollection:
-            rec.totalCollection > 0 ? rec.totalCollection : (sup.totalCollection ?? rec.totalCollection),
+            sup.totalCollection !== undefined && sup.totalCollection > 0
+              ? sup.totalCollection
+              : rec.totalCollection,
           officeType: rec.officeType || sup.officeType || rec.officeType,
           marketingOfficer: rec.marketingOfficer || sup.marketingOfficer || rec.marketingOfficer,
           recoveryOfficer: rec.recoveryOfficer || sup.recoveryOfficer || rec.recoveryOfficer,
@@ -2773,7 +2784,6 @@ export function parseAersWorkbook(
     }
   }
 
-  // Parse BM Dashboard sheet for exact Below 3 Collection Target / Collection / Variance
   const bmDashSheetName =
     sheetLookup.get('bm dashboard') ??
     sheetLookup.get('bm_dashboard') ??
@@ -3103,2446 +3113,3 @@ export function syncTrackedContractsWithAers(
       officeType: nextOfficeType,
       assignOfficerEfforts: match.assignOfficerEfforts,
       totalEfforts: match.totalEfforts,
-      mrp: nextMrp,
-      currentSituation: nextSituation,
-      nplSavedAmount: nextNplSavedAmount,
-      lastSyncedAt: aersMeta.printedDateTime,
-    };
-  });
-
-  const trackedDebtor = updatedContracts.reduce(
-    (sum, c) => sum + (c.closingDebtor || 0),
-    0,
-  );
-  const trackedNpl = updatedContracts.reduce((sum, c) => sum + (c.npl || 0), 0);
-  const savedTotalAmount = updatedContracts
-    .filter((c) => isNplSavedAccount(c))
-    .reduce((sum, c) => sum + getSavedNplCapitalValue(c), 0);
-  const savedTotalCount = updatedContracts.filter((c) =>
-    isNplSavedAccount(c),
-  ).length;
-
-  let branchDebtor = 0;
-  let branchNpl = 0;
-  let branchDue = 0;
-  let branchColl = 0;
-  for (const r of aersMap.values()) {
-    branchDebtor += r.closingDebtor || 0;
-    branchNpl += r.npl || 0;
-    branchDue += r.dueBudgetMonth || r.currentMonthDue || 0;
-    branchColl += r.totalCollection || 0;
-  }
-  const branchCollectionPct =
-    branchDue > 0
-      ? Math.min(200, Math.round((branchColl / branchDue) * 1000) / 10)
-      : 0;
-
-  const snapDate = aersMeta.printedDateTime.slice(0, 10) || todayISO;
-  const monthKey = snapDate.slice(0, 7);
-  const dateObj = new Date(`${snapDate}T00:00:00`);
-  const label = Number.isNaN(dateObj.getTime())
-    ? snapDate
-    : dateObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-
-  const collectionPct =
-    totalDueBudget > 0
-      ? Math.min(200, Math.round((totalCollection / totalDueBudget) * 1000) / 10)
-      : branchCollectionPct;
-
-  const snapshot: MonthlySnapshot = {
-    id: `snap_${Date.now()}`,
-    label,
-    monthKey,
-    snapshotDate: snapDate,
-    trackedCount: updatedContracts.length,
-    trackedDebtor,
-    trackedNpl,
-    nplSavedAmount: savedTotalAmount,
-    nplSavedCount: savedTotalCount,
-    newNplAmount,
-    fallenNplCount,
-    collectionPct,
-    branchCount: aersMap.size,
-    branchDebtor,
-    branchNpl,
-    branchCollectionPct,
-    sourceFile: aersMeta.fileName,
-  };
-
-  return {
-    updatedContracts,
-    syncedCount,
-    importedFromSheet2Count,
-    skippedRegularSheet2Count,
-    mrpEnrichedCount,
-    newlySavedCount,
-    newlySavedAmount,
-    brokenPpCount,
-    snapshot,
-  };
-}
-
-export function parseWhatsAppLocations(
-  rawText: string,
-  trackedContracts: TrackedContract[],
-): WhatsAppLocationMatch[] {
-  const vehicleToContract = new Map<string, TrackedContract>();
-  trackedContracts.forEach((c) => {
-    if (c.vehicleNo) {
-      vehicleToContract.set(normalizeVehicleNo(c.vehicleNo), c);
-    }
-  });
-
-  const lines = rawText.split(/\r?\n/);
-  const blocks: string[] = [];
-  const waTimestampStart = /^(\[?\d{1,2}[/-]\d{1,2}[/-]\d{2,4},?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?\]?)/i;
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    if (waTimestampStart.test(trimmed) || blocks.length === 0) {
-      blocks.push(trimmed);
-    } else {
-      blocks[blocks.length - 1] = `${blocks[blocks.length - 1]}\n${trimmed}`;
-    }
-  }
-
-  const vehicleRegex =
-    /\b(?:(?:WP|CP|SP|NP|EP|NW|NC|SG|UVA)\s+)?(?:[A-Z]{2,3}[-\s]?\d{4}|\d{2,3}[-\s]?\d{4})\b/gi;
-  const mapUrlRegex =
-    /https?:\/\/(?:maps\.google\.com|www\.google\.com\/maps|goo\.gl\/maps|maps\.app\.goo\.gl)[^\s<>"]+/i;
-  const coordsRegex = /(-?\d{1,2}\.\d{4,})\s*,\s*(-?\d{1,3}\.\d{4,})/;
-
-  const matches: WhatsAppLocationMatch[] = [];
-  const seenVehicles = new Set<string>();
-
-  for (let i = 0; i < blocks.length; i++) {
-    const block = blocks[i];
-    const nextBlock = i + 1 < blocks.length ? blocks[i + 1] : '';
-    const combined = `${block}\n${nextBlock}`;
-
-    const vehicleHits = block.match(vehicleRegex);
-    if (!vehicleHits) continue;
-
-    const urlMatch = block.match(mapUrlRegex) || combined.match(mapUrlRegex);
-    const coordMatch = block.match(coordsRegex) || combined.match(coordsRegex);
-
-    let locationUrl = '';
-    if (urlMatch) {
-      locationUrl = urlMatch[0];
-    } else if (coordMatch) {
-      locationUrl = `https://www.google.com/maps?q=${coordMatch[1]},${coordMatch[2]}`;
-    }
-
-    if (!locationUrl) continue;
-
-    const tsMatch = block.match(waTimestampStart);
-    const timestampText = tsMatch ? tsMatch[1].replace(/[[\]]/g, '').trim() : getTodayISO();
-
-    for (const rawHit of vehicleHits) {
-      const normalized = normalizeVehicleNo(rawHit);
-      if (normalized.length < 6) continue;
-      if (seenVehicles.has(normalized)) continue;
-      seenVehicles.add(normalized);
-
-      const contract = vehicleToContract.get(normalized);
-      const locationText = block
-        .replace(waTimestampStart, '')
-        .replace(mapUrlRegex, '')
-        .replace(/^[^:]{1,35}:\s*/, '')
-        .trim()
-        .slice(0, 120);
-
-      matches.push({
-        rawVehicleNo: rawHit.trim(),
-        normalizedVehicleNo: normalized,
-        locationUrl,
-        locationText,
-        timestampText,
-        matchedContractNo: contract?.contractNo,
-        matchedClientName: contract?.cusName,
-      });
-    }
-  }
-
-  return matches;
-}
-
-export function playAlertChime(): void {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    const notes = [880, 1174.66];
-    notes.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.14);
-      gain.gain.setValueAtTime(0.001, now + idx * 0.14);
-      gain.gain.exponentialRampToValueAtTime(0.12, now + idx * 0.14 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.25);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + idx * 0.14);
-      osc.stop(now + idx * 0.14 + 0.26);
-    });
-  } catch {
-    // Ignore audio context restrictions
-  }
-}
-
-export interface RecoveryAlertDigest {
-  todayPp: TrackedContract[];
-  brokenPp: TrackedContract[];
-  dpd91Danger: TrackedContract[];
-  pendingHandOver: TrackedContract[];
-}
-
-export function buildRecoveryAlertDigest(
-  contracts: TrackedContract[],
-): RecoveryAlertDigest {
-  const todayISO = getTodayISO();
-  return {
-    todayPp: contracts.filter((c) => isTodayPromiseToPay(c, todayISO)),
-    brokenPp: contracts.filter((c) => isBrokenPromiseToPay(c, todayISO)),
-    dpd91Danger: contracts.filter((c) => isWithin4DaysOf91Dpd(c)),
-    pendingHandOver: contracts.filter((c) => isPendingHandOver(c, todayISO)),
-  };
-}
-
-export function triggerDesktopNotifications(
-  digest: RecoveryAlertDigest,
-  soundEnabled: boolean,
-  isTest = false,
-): { sentCount: number; permission: NotificationPermission | 'unsupported' } {
-  if (typeof window === 'undefined' || !('Notification' in window)) {
-    return { sentCount: 0, permission: 'unsupported' };
-  }
-  if (Notification.permission !== 'granted') {
-    return { sentCount: 0, permission: Notification.permission };
-  }
-
-  let sentCount = 0;
-  const dispatch = (title: string, body: string, tag: string) => {
-    try {
-      new Notification(title, { body, tag });
-      sentCount += 1;
-    } catch {
-      // Ignore
-    }
-  };
-
-  if (digest.todayPp.length > 0) {
-    const sample = digest.todayPp
-      .slice(0, 3)
-      .map(
-        (c) =>
-          `${c.cusName} (${c.vehicleNo || c.contractNo}) — ${formatCurrencyRs(c.closingDebtor)}`,
-      )
-      .join('\n');
-    dispatch(
-      `Today's P/P Due (${digest.todayPp.length})`,
-      sample,
-      'wg-today-pp',
-    );
-  }
-
-  if (digest.brokenPp.length > 0) {
-    const sample = digest.brokenPp
-      .slice(0, 3)
-      .map(
-        (c) =>
-          `${c.cusName} (${c.vehicleNo || c.contractNo}) · P/P ${c.ppDate}`,
-      )
-      .join('\n');
-    dispatch(
-      `Broken P/P Alert (${digest.brokenPp.length})`,
-      sample,
-      'wg-broken-pp',
-    );
-  }
-
-  if (digest.dpd91Danger.length > 0) {
-    const daysLeft = getDaysRemainingTo30th();
-    const sample = digest.dpd91Danger
-      .slice(0, 3)
-      .map(
-        (c) =>
-          `${c.contractNo} (${c.vehicleNo || 'No Veh'}) · ${c.actualDpd} DPD -> Forecast ${c.monthEndForecastDpd}`,
-      )
-      .join('\n');
-    dispatch(
-      `91 DPD Danger Alert (${digest.dpd91Danger.length} · ${daysLeft}d to 30th)`,
-      sample,
-      'wg-dpd91-danger',
-    );
-  }
-
-  if (digest.pendingHandOver.length > 0) {
-    const sample = digest.pendingHandOver
-      .slice(0, 3)
-      .map(
-        (c) =>
-          `${c.cusName} (${c.vehicleNo || c.contractNo}) · H/O ${c.handOverDate}`,
-      )
-      .join('\n');
-    dispatch(
-      `Pending Hand Over (${digest.pendingHandOver.length})`,
-      sample,
-      'wg-handover',
-    );
-  }
-
-  if (sentCount === 0 && isTest) {
-    dispatch(
-      'WG Visit & NPL Control System',
-      'Desktop pop-up alerts are active. No urgent alerts pending right now.',
-      'wg-test-alert',
-    );
-  }
-
-  if (sentCount > 0 && soundEnabled) {
-    playAlertChime();
-  }
-
-  return { sentCount, permission: Notification.permission };
-}
-
-export function exportTrackedToExcel(
-  contracts: TrackedContract[],
-  format: 'xlsx' | 'csv' = 'xlsx',
-): void {
-  const rows = contracts.map((c) => ({
-    CONTRACT_NO: c.contractNo,
-    CUS_NAME: c.cusName,
-    MOBILE_NO: c.mobileNo,
-    VEHICLE_NO: c.vehicleNo,
-    OFFICE_TYPE: c.officeType || '',
-    ASSIGNED_OFFICER: getOfficerByOfficeType(c),
-    RECOVERY_OFFICER: c.recoveryOfficer,
-    MARKETING_OFFICER: c.marketingOfficer,
-    OP_AGE: c.opAge,
-    CURRENT_AGE: c.currentAge,
-    ACTUAL_DPD: c.actualDpd,
-    MONTH_END_FORECAST_DPD: c.monthEndForecastDpd,
-    CLOSING_DEBTOR: c.closingDebtor,
-    OP_NPL: c.opNpl,
-    CURRENT_NPL: c.npl,
-    MIN_TO_REVERSE_NPL: c.minAmountToReverseNpl,
-    LAST_PAY_DATE: c.lastPayDate,
-    LAST_PAID_AMOUNT: c.lastPaidAmount,
-    VISIT_WITH: c.visitWith,
-    VISIT_DATE: c.visitDate,
-    PP_DATE: c.ppDate,
-    HAND_OVER_DATE: c.handOverDate,
-    CURRENT_SITUATION: c.currentSituation,
-    NPL_SAVED_AMOUNT: c.nplSavedAmount,
-    REMARK: c.remark,
-    REMARK_BY: c.remarkBy,
-    LOCATION_URL: c.locationUrl,
-  }));
-
-  const ws = XLSX.utils.json_to_sheet(rows);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'Tracked Watchlist');
-  const fileName = `WG_NPL_Watchlist_${getTodayISO()}.${format}`;
-  XLSX.writeFile(wb, fileName, { bookType: format });
-}
-
-export function downloadSampleAersExcel(aersRecords: AersRecord[]): void {
-  const today = getTodayISO();
-  const headers = [
-    'NO',
-    'CONTRACT_NO',
-    'CUS_NAME',
-    'CONTRACT_DATE',
-    'OP_AGE',
-    'CURRENT_AGE',
-    'OP_BAL_DEBTOR',
-    'CLOSING_DEBTOR',
-    'DUE_BUDGET_MONTH',
-    'CURRENT_MONTH_DUE',
-    'TOTAL_COLLECTION',
-    'CASH_COLL',
-    'CAPITAL_OUTSTANDING',
-    'Interest In Suspense',
-    'ACTUAL_DPD',
-    'MONTH_END_FORECAST_DPD',
-    'MIN_AMOUNT_TO_REVERSE_NPL',
-    'Op Npl',
-    'NPL',
-    'NEXT_DUE_DATE',
-    'LAST_PAY_DATE',
-    'LAST_PAID_AMOUNT',
-    'CONTRACT_STATUS',
-    'RECOVERY_STATUS',
-    'MARKETING_OFFICER',
-    'RECOVERY_OFFICER',
-    'FINANCE_AMOUNT',
-    'CURRENT_STOCK',
-    'Department',
-    'ADDRESS',
-    'MOBILE_NO',
-    'Op Capital Outstanding',
-    'Npl Reason',
-    'Worst Case related Product',
-    'Office Type',
-    'Current Rc',
-    'Total Efforts',
-    'Assign Officer Efforts',
-  ];
-
-  const aoa: unknown[][] = [
-    ['Age Evaluation Report Sub (AERS)'],
-    [`Printed Date and Time: ${today} 09:30:15`],
-    headers,
-    ...aersRecords.map((r) => [
-      r.no,
-      r.contractNo,
-      r.cusName,
-      r.contractDate,
-      r.opAge,
-      r.currentAge,
-      r.opBalDebtor,
-      r.closingDebtor,
-      r.dueBudgetMonth,
-      r.currentMonthDue,
-      r.totalCollection,
-      r.cashColl,
-      r.capitalOutstanding,
-      r.interestInSuspense,
-      r.actualDpd,
-      r.monthEndForecastDpd,
-      r.minAmountToReverseNpl,
-      r.opNpl,
-      r.npl,
-      r.nextDueDate,
-      r.lastPayDate,
-      r.lastPaidAmount,
-      r.contractStatus,
-      r.recoveryStatus,
-      r.marketingOfficer,
-      r.recoveryOfficer,
-      r.financeAmount,
-      r.currentStock,
-      r.department,
-      r.address,
-      r.mobileNo,
-      r.opCapitalOutstanding,
-      r.nplReason,
-      r.worstCaseProduct,
-      r.officeType,
-      r.currentRc,
-      r.totalEfforts,
-      r.assignOfficerEfforts,
-    ]),
-  ];
-
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, 'AERS Report');
-  XLSX.writeFile(wb, `AERS_Report_${today}.xlsx`);
-}
-
-export interface EvaluableAccount {
-  contractNo: string;
-  cusName: string;
-  vehicleNo: string;
-  officeType: string;
-  officer: string;
-  opAge: number;
-  currentAge: number;
-  actualDpd: number;
-  monthEndForecastDpd: number;
-  opBalDebtor: number;
-  closingDebtor: number;
-  capitalOutstanding: number;
-  opCapitalOutstanding?: number;
-  capitalArrears?: number;
-  minAmountToReverseNpl: number;
-  currentMonthDue: number;
-  totalCollection?: number;
-  lastPaidAmount?: number;
-  opNpl: number;
-  npl: number;
-  nplReason: string;
-  worstCaseProduct: string;
-  assignOfficerEfforts: number;
-  totalEfforts: number;
-  isWorst: boolean;
-  isTracked: boolean;
-  borderNpl?: boolean;
-}
-
-export function normalizeEvaluableFromTracked(
-  tracked: TrackedContract[],
-): EvaluableAccount[] {
-  return tracked.map((c) => {
-    const nplReason = c.nplReason || '';
-    const worstCaseProduct = c.worstCaseProduct || '';
-    return {
-      contractNo: c.contractNo,
-      cusName: c.cusName,
-      vehicleNo: c.vehicleNo,
-      officeType: (c.officeType || 'Unassigned Office').trim() || 'Unassigned Office',
-      officer: getOfficerByOfficeType(c),
-      opAge: c.opAge || 0,
-      currentAge: c.currentAge || 0,
-      actualDpd: c.actualDpd || 0,
-      monthEndForecastDpd: c.monthEndForecastDpd || 0,
-      opBalDebtor: c.opBalDebtor ?? c.closingDebtor ?? 0,
-      closingDebtor: c.closingDebtor || 0,
-      capitalOutstanding: c.capitalOutstanding || 0,
-      opCapitalOutstanding: c.opCapitalOutstanding || 0,
-      capitalArrears: c.capitalArrears || 0,
-      minAmountToReverseNpl: c.minAmountToReverseNpl || 0,
-      currentMonthDue: c.currentMonthDue ?? 0,
-      totalCollection: c.totalCollection ?? 0,
-      lastPaidAmount: c.lastPaidAmount ?? 0,
-      opNpl: c.opNpl || 0,
-      npl: c.npl || 0,
-      nplReason,
-      worstCaseProduct,
-      assignOfficerEfforts: c.assignOfficerEfforts ?? 0,
-      totalEfforts: c.totalEfforts ?? 0,
-      isWorst: isWorstCategory(nplReason, worstCaseProduct),
-      isTracked: true,
-      borderNpl: Boolean(c.mrp?.borderNpl),
-    };
-  });
-}
-
-export function normalizeEvaluableFromAers(
-  records: AersRecord[],
-  trackedNos: Set<string>,
-  mrpMap?: Map<string, MrpEnrichment>,
-): EvaluableAccount[] {
-  return records.map((r) => ({
-    contractNo: r.contractNo,
-    cusName: r.cusName,
-    vehicleNo: r.currentStock ? normalizeVehicleNo(r.currentStock) : '',
-    officeType: (r.officeType || 'Unassigned Office').trim() || 'Unassigned Office',
-    officer: getOfficerByOfficeType(r),
-    opAge: r.opAge || 0,
-    currentAge: r.currentAge || 0,
-    actualDpd: r.actualDpd || 0,
-    monthEndForecastDpd: r.monthEndForecastDpd || 0,
-    opBalDebtor: r.opBalDebtor || 0,
-    closingDebtor: r.closingDebtor || 0,
-    capitalOutstanding: r.capitalOutstanding || 0,
-    opCapitalOutstanding: r.opCapitalOutstanding || 0,
-    capitalArrears: r.capitalArrears || 0,
-    minAmountToReverseNpl: r.minAmountToReverseNpl || 0,
-    currentMonthDue: r.currentMonthDue || r.dueBudgetMonth || 0,
-    totalCollection: r.totalCollection || 0,
-    lastPaidAmount: r.lastPaidAmount || 0,
-    opNpl: r.opNpl || 0,
-    npl: r.npl || 0,
-    nplReason: r.nplReason || '',
-    worstCaseProduct: r.worstCaseProduct || '',
-    assignOfficerEfforts: r.assignOfficerEfforts || 0,
-    totalEfforts: r.totalEfforts || 0,
-    isWorst: isWorstCategory(r.nplReason, r.worstCaseProduct),
-    isTracked: trackedNos.has(normalizeContractNo(r.contractNo)),
-    borderNpl: Boolean(mrpMap?.get(normalizeContractNo(r.contractNo))?.borderNpl),
-  }));
-}
-
-export function buildOpeningOfficerBaseline(
-  records: AersRecord[],
-  printedDateTime: string,
-): OpeningOfficerBaseline {
-  const byOfficer: OpeningOfficerBaseline['byOfficer'] = {};
-  for (const r of records) {
-    const key = getOfficerByOfficeType(r);
-    if (!byOfficer[key]) {
-      byOfficer[key] = {
-        openingCount: 0,
-        openingDebtor: 0,
-        openingNpl: 0,
-        openingNplCount: 0,
-      };
-    }
-    byOfficer[key].openingCount += 1;
-    byOfficer[key].openingDebtor += r.opBalDebtor || 0;
-    byOfficer[key].openingNpl += r.opNpl || 0;
-    if ((r.opNpl || 0) > 0) {
-      byOfficer[key].openingNplCount += 1;
-    }
-  }
-  return {
-    printedDateTime,
-    byOfficer,
-  };
-}
-
-export function computeDpdAgeBuckets(
-  items: EvaluableAccount[],
-): AgeBucketDatum[] {
-  const buckets: AgeBucketDatum[] = [
-    {
-      bucket: '0 (Cur)',
-      rangeKey: '0',
-      count: 0,
-      closingDebtor: 0,
-      nplAmount: 0,
-      minToSave: 0,
-    },
-    {
-      bucket: '1-30 DPD',
-      rangeKey: '1-30',
-      count: 0,
-      closingDebtor: 0,
-      nplAmount: 0,
-      minToSave: 0,
-    },
-    {
-      bucket: '31-60 DPD',
-      rangeKey: '31-60',
-      count: 0,
-      closingDebtor: 0,
-      nplAmount: 0,
-      minToSave: 0,
-    },
-    {
-      bucket: '61-90 DPD',
-      rangeKey: '61-90',
-      count: 0,
-      closingDebtor: 0,
-      nplAmount: 0,
-      minToSave: 0,
-    },
-    {
-      bucket: '91+ DPD',
-      rangeKey: '91+',
-      count: 0,
-      closingDebtor: 0,
-      nplAmount: 0,
-      minToSave: 0,
-    },
-  ];
-
-  for (const item of items) {
-    const dpd = item.actualDpd;
-    let idx = 0;
-    if (dpd <= 0) idx = 0;
-    else if (dpd <= 30) idx = 1;
-    else if (dpd <= 60) idx = 2;
-    else if (dpd <= 90) idx = 3;
-    else idx = 4;
-
-    buckets[idx].count += 1;
-    buckets[idx].closingDebtor += item.closingDebtor;
-    buckets[idx].nplAmount += item.npl;
-    buckets[idx].minToSave +=
-      item.minAmountToReverseNpl > 0
-        ? item.minAmountToReverseNpl
-        : item.currentMonthDue;
-  }
-
-  return buckets;
-}
-
-export function isEvaluableBorderlineAccount(item: EvaluableAccount): boolean {
-  if (item.actualDpd >= 91 || item.npl > 0 || (item.opNpl || 0) > 0) return false;
-  const nextMonthProjectedDpd = item.actualDpd + 30;
-  return (
-    item.monthEndForecastDpd >= 91 ||
-    item.monthEndForecastDpd >= 80 ||
-    item.actualDpd >= 61 ||
-    nextMonthProjectedDpd >= 91 ||
-    (item.currentAge >= 2.01 && item.currentAge < 3.0) ||
-    Boolean(item.borderNpl)
-  );
-}
-
-export function analyzeNextMonthBorderline(
-  items: EvaluableAccount[],
-): BorderlineSaveAnalysis {
-  const accounts: BorderlineAccountItem[] = [];
-  let thisMonthEndCount = 0;
-  let nextMonthOnlyCount = 0;
-  let totalDebtorAtRisk = 0;
-  let totalCapitalAtRisk = 0;
-  let totalMinToSave = 0;
-  let totalBorderlineEfforts = 0;
-  let zeroEffortCount = 0;
-  let savedCount = 0;
-  let savedAmount = 0;
-  let borderSavedCount = 0;
-  let borderSavedAmount = 0;
-  let above3SavedCount = 0;
-  let above3SavedAmount = 0;
-  let movedToNplCount = 0;
-  let movedToNplAmount = 0;
-  let forecastedBorderCount = 0;
-  let forecastedBorderAmount = 0;
-
-  for (const item of items) {
-    const capArrears = item.capitalArrears || 0;
-    const opCapWithArrears =
-      (item.opCapitalOutstanding || item.capitalOutstanding || 0) + capArrears;
-    const curCapWithArrears =
-      (item.capitalOutstanding || item.opCapitalOutstanding || 0) + capArrears;
-
-    if (isForecastedBorderAccount(item)) {
-      forecastedBorderCount += 1;
-      forecastedBorderAmount += opCapWithArrears;
-
-      if (item.npl > 0 || item.actualDpd >= 91) {
-        movedToNplCount += 1;
-        movedToNplAmount += item.npl > 0 ? item.npl : curCapWithArrears;
-      }
-    }
-
-    if (
-      isNplSavedAccount({
-        opNpl: item.opNpl,
-        opAge: item.opAge,
-        npl: item.npl,
-        actualDpd: item.actualDpd,
-        monthEndForecastDpd: item.monthEndForecastDpd,
-        totalCollection: item.totalCollection,
-        lastPaidAmount: item.lastPaidAmount,
-      })
-    ) {
-      savedCount += 1;
-      if (item.opNpl > 0) {
-        above3SavedCount += 1;
-        above3SavedAmount += item.opNpl;
-        savedAmount += item.opNpl;
-      } else {
-        borderSavedCount += 1;
-        borderSavedAmount += opCapWithArrears;
-        savedAmount += opCapWithArrears;
-      }
-    }
-
-    if (!isEvaluableBorderlineAccount(item)) continue;
-
-    const crossesThisMonthEnd = item.monthEndForecastDpd >= 91;
-    const nextMonthProjectedDpd = item.actualDpd + 30;
-    const minToSave =
-      item.minAmountToReverseNpl > 0
-        ? item.minAmountToReverseNpl
-        : item.currentMonthDue;
-
-    const riskTier: BorderlineAccountItem['riskTier'] = crossesThisMonthEnd
-      ? 'This Month-End (91+)'
-      : 'Next Month Borderline (61-90)';
-
-    if (crossesThisMonthEnd) thisMonthEndCount += 1;
-    else nextMonthOnlyCount += 1;
-
-    const projectedNpl = curCapWithArrears;
-
-    totalDebtorAtRisk += item.closingDebtor;
-    totalCapitalAtRisk += projectedNpl;
-    totalMinToSave += minToSave;
-    totalBorderlineEfforts += item.assignOfficerEfforts;
-    if (item.assignOfficerEfforts <= 0) {
-      zeroEffortCount += 1;
-    }
-
-    accounts.push({
-      contractNo: item.contractNo,
-      cusName: item.cusName,
-      vehicleNo: item.vehicleNo,
-      officeType: item.officeType,
-      officer: item.officer,
-      actualDpd: item.actualDpd,
-      currentAge: item.currentAge,
-      monthEndForecastDpd: item.monthEndForecastDpd,
-      nextMonthProjectedDpd,
-      opAge: item.opAge,
-      closingDebtor: item.closingDebtor,
-      capitalOutstanding: item.capitalOutstanding,
-      capitalArrears: capArrears,
-      projectedNpl,
-      opNpl: item.opNpl,
-      npl: item.npl,
-      minToSave,
-      assignOfficerEfforts: item.assignOfficerEfforts,
-      totalEfforts: item.totalEfforts,
-      nplReason: item.nplReason,
-      isWorst: item.isWorst,
-      riskTier,
-      isTracked: item.isTracked,
-    });
-  }
-
-  accounts.sort((a, b) => b.actualDpd - a.actualDpd || b.projectedNpl - a.projectedNpl);
-
-  const avgEffortsPerBorderline =
-    accounts.length > 0
-      ? Math.round((totalBorderlineEfforts / accounts.length) * 10) / 10
-      : 0;
-
-  return {
-    accounts,
-    totalCount: accounts.length,
-    thisMonthEndCount,
-    nextMonthOnlyCount,
-    totalDebtorAtRisk,
-    totalCapitalAtRisk,
-    totalMinToSave,
-    totalBorderlineEfforts,
-    zeroEffortCount,
-    avgEffortsPerBorderline,
-    savedCount,
-    savedAmount,
-    borderSavedCount,
-    borderSavedAmount,
-    above3SavedCount,
-    above3SavedAmount,
-    movedToNplCount,
-    movedToNplAmount,
-    forecastedBorderCount,
-    forecastedBorderAmount,
-  };
-}
-
-export function analyzeWorstCategory(
-  items: EvaluableAccount[],
-): WorstCaseAnalysis {
-  const accounts: WorstCaseAccountItem[] = [];
-  let totalOpNpl = 0;
-  let totalClosingNpl = 0;
-  let totalClosingDebtor = 0;
-  let totalAssignEfforts = 0;
-  let zeroEffortCount = 0;
-  let lowDpdAttentionCount = 0;
-
-  for (const item of items) {
-    if (!item.isWorst) continue;
-
-    totalOpNpl += item.opNpl;
-    totalClosingNpl += item.npl;
-    totalClosingDebtor += item.closingDebtor;
-    totalAssignEfforts += item.assignOfficerEfforts;
-    if (item.assignOfficerEfforts <= 0) zeroEffortCount += 1;
-    if (item.actualDpd < 91) lowDpdAttentionCount += 1;
-
-    accounts.push({
-      contractNo: item.contractNo,
-      cusName: item.cusName,
-      vehicleNo: item.vehicleNo,
-      officeType: item.officeType,
-      officer: item.officer,
-      actualDpd: item.actualDpd,
-      currentAge: item.currentAge,
-      opAge: item.opAge,
-      opNpl: item.opNpl,
-      closingNpl: item.npl,
-      closingDebtor: item.closingDebtor,
-      minToReverseNpl:
-        item.minAmountToReverseNpl > 0
-          ? item.minAmountToReverseNpl
-          : item.currentMonthDue,
-      nplReason: item.nplReason || 'W',
-      worstCaseProduct: item.worstCaseProduct,
-      assignOfficerEfforts: item.assignOfficerEfforts,
-      totalEfforts: item.totalEfforts,
-      isTracked: item.isTracked,
-    });
-  }
-
-  accounts.sort((a, b) => b.closingNpl - a.closingNpl || b.actualDpd - a.actualDpd);
-
-  return {
-    accounts,
-    totalCount: accounts.length,
-    totalOpNpl,
-    totalClosingNpl,
-    totalClosingDebtor,
-    totalAssignEfforts,
-    zeroEffortCount,
-    lowDpdAttentionCount,
-  };
-}
-
-export function computeOfficerOpeningClosing(
-  items: EvaluableAccount[],
-  openingBaseline?: OpeningOfficerBaseline | null,
-): OfficerEvaluationRow[] {
-  const byOfficer = new Map<string, OfficerEvaluationRow>();
-
-  const getOrInit = (officer: string): OfficerEvaluationRow => {
-    const key = officer.trim() || 'Unassigned';
-    let row = byOfficer.get(key);
-    if (!row) {
-      row = {
-        officer: key,
-        openingCount: 0,
-        openingDebtor: 0,
-        openingNpl: 0,
-        openingNplCount: 0,
-        closingCount: 0,
-        closingDebtor: 0,
-        closingNpl: 0,
-        closingNplCount: 0,
-        forecastedBorderCount: 0,
-        forecastedBorderAmount: 0,
-        movedToNplCount: 0,
-        movedToNplAmount: 0,
-        borderSavedCount: 0,
-        borderSavedAmount: 0,
-        borderlineCount: 0,
-        borderlineMinToSave: 0,
-        borderlineEfforts: 0,
-        zeroEffortBorderlineCount: 0,
-        worstCount: 0,
-        worstNpl: 0,
-        nplReduction: 0,
-        debtorReduction: 0,
-        nplSaveRatePct: 0,
-        savedFromOpNplCount: 0,
-        savedFromOpNplAmount: 0,
-      };
-      byOfficer.set(key, row);
-    }
-    return row;
-  };
-
-  for (const item of items) {
-    const row = getOrInit(item.officer);
-    const capArrears = item.capitalArrears || 0;
-    const opCapWithArrears =
-      (item.opCapitalOutstanding || item.capitalOutstanding || 0) + capArrears;
-    const curCapWithArrears =
-      (item.capitalOutstanding || item.opCapitalOutstanding || 0) + capArrears;
-
-    row.openingCount += 1;
-    row.openingDebtor += item.opBalDebtor;
-    row.openingNpl += item.opNpl;
-    if (item.opNpl > 0) {
-      row.openingNplCount += 1;
-    }
-
-    row.closingCount += 1;
-    row.closingDebtor += item.closingDebtor;
-    row.closingNpl += item.npl;
-    if (item.npl > 0) {
-      row.closingNplCount += 1;
-    }
-
-    if (isForecastedBorderAccount(item)) {
-      row.forecastedBorderCount += 1;
-      row.forecastedBorderAmount += opCapWithArrears;
-      if (item.npl > 0 || item.actualDpd >= 91) {
-        row.movedToNplCount += 1;
-        row.movedToNplAmount += item.npl > 0 ? item.npl : curCapWithArrears;
-      } else if (
-        isNplSavedAccount({
-          opNpl: item.opNpl,
-          opAge: item.opAge,
-          npl: item.npl,
-          actualDpd: item.actualDpd,
-          monthEndForecastDpd: item.monthEndForecastDpd,
-          totalCollection: item.totalCollection,
-          lastPaidAmount: item.lastPaidAmount,
-        })
-      ) {
-        row.borderSavedCount += 1;
-        row.borderSavedAmount += opCapWithArrears;
-      }
-    }
-
-    if (isEvaluableBorderlineAccount(item)) {
-      row.borderlineCount += 1;
-      row.borderlineMinToSave +=
-        item.minAmountToReverseNpl > 0
-          ? item.minAmountToReverseNpl
-          : item.currentMonthDue;
-      row.borderlineEfforts += item.assignOfficerEfforts;
-      if (item.assignOfficerEfforts <= 0) {
-        row.zeroEffortBorderlineCount += 1;
-      }
-    }
-
-    if (item.isWorst) {
-      row.worstCount += 1;
-      row.worstNpl += item.npl;
-    }
-
-    if (item.opNpl > 0 && item.npl === 0 && item.actualDpd < 91 && item.monthEndForecastDpd < 91) {
-      row.savedFromOpNplCount += 1;
-      row.savedFromOpNplAmount += item.opNpl;
-    }
-  }
-
-  if (openingBaseline && items.length > 0) {
-    for (const [officerKey, base] of Object.entries(openingBaseline.byOfficer)) {
-      const row = byOfficer.get(officerKey);
-      // Only fall back to stored baseline when the AERS report rows lack OP_NPL values
-      if (
-        row &&
-        row.openingNpl === 0 &&
-        row.openingNplCount === 0 &&
-        base.openingNpl > 0 &&
-        items.length >= base.openingCount
-      ) {
-        row.openingCount = base.openingCount;
-        row.openingDebtor = base.openingDebtor;
-        row.openingNpl = base.openingNpl;
-        row.openingNplCount = base.openingNplCount;
-      }
-    }
-  }
-
-  const rows = Array.from(byOfficer.values()).map((r) => {
-    const nplReduction = r.openingNpl - r.closingNpl;
-    const debtorReduction = r.openingDebtor - r.closingDebtor;
-    const nplSaveRatePct =
-      r.openingNpl > 0
-        ? Math.round((nplReduction / r.openingNpl) * 1000) / 10
-        : 0;
-    return {
-      ...r,
-      nplReduction,
-      debtorReduction,
-      nplSaveRatePct,
-    };
-  });
-
-  rows.sort((a, b) => b.closingDebtor - a.closingDebtor);
-  return rows;
-}
-
-export function computeOfficeTypeBreakdown(
-  items: EvaluableAccount[],
-): OfficeTypeSummary[] {
-  const officeMap = new Map<
-    string,
-    {
-      summary: Omit<OfficeTypeSummary, 'officers'>;
-      officerMap: Map<string, OfficeTypeOfficerRow>;
-    }
-  >();
-
-  for (const item of items) {
-    const officeKey = (item.officeType || 'Unassigned Office').trim() || 'Unassigned Office';
-    const officerKey = (item.officer || 'Unassigned').trim() || 'Unassigned';
-
-    let officeEntry = officeMap.get(officeKey);
-    if (!officeEntry) {
-      officeEntry = {
-        summary: {
-          officeType: officeKey,
-          totalCount: 0,
-          activeNplCount: 0,
-          opNpl: 0,
-          closingNpl: 0,
-          closingDebtor: 0,
-          borderlineCount: 0,
-          borderlineMinToSave: 0,
-          borderlineEfforts: 0,
-          zeroEffortBorderlineCount: 0,
-          worstCount: 0,
-          worstNpl: 0,
-        },
-        officerMap: new Map<string, OfficeTypeOfficerRow>(),
-      };
-      officeMap.set(officeKey, officeEntry);
-    }
-
-    let roRow = officeEntry.officerMap.get(officerKey);
-    if (!roRow) {
-      roRow = {
-        officer: officerKey,
-        totalCount: 0,
-        activeNplCount: 0,
-        opNpl: 0,
-        closingNpl: 0,
-        closingDebtor: 0,
-        borderlineCount: 0,
-        borderlineMinToSave: 0,
-        borderlineEfforts: 0,
-        zeroEffortBorderlineCount: 0,
-        worstCount: 0,
-        worstNpl: 0,
-      };
-      officeEntry.officerMap.set(officerKey, roRow);
-    }
-
-    const isActiveNpl = item.actualDpd >= 91 || item.npl > 0;
-    const isBorderline = isEvaluableBorderlineAccount(item);
-    const minToSave =
-      item.minAmountToReverseNpl > 0
-        ? item.minAmountToReverseNpl
-        : item.currentMonthDue;
-
-    officeEntry.summary.totalCount += 1;
-    if (isActiveNpl) officeEntry.summary.activeNplCount += 1;
-    officeEntry.summary.opNpl += item.opNpl;
-    officeEntry.summary.closingNpl += item.npl;
-    officeEntry.summary.closingDebtor += item.closingDebtor;
-
-    roRow.totalCount += 1;
-    if (isActiveNpl) roRow.activeNplCount += 1;
-    roRow.opNpl += item.opNpl;
-    roRow.closingNpl += item.npl;
-    roRow.closingDebtor += item.closingDebtor;
-
-    if (isBorderline) {
-      officeEntry.summary.borderlineCount += 1;
-      officeEntry.summary.borderlineMinToSave += minToSave;
-      officeEntry.summary.borderlineEfforts += item.assignOfficerEfforts;
-      roRow.borderlineCount += 1;
-      roRow.borderlineMinToSave += minToSave;
-      roRow.borderlineEfforts += item.assignOfficerEfforts;
-
-      if (item.assignOfficerEfforts <= 0) {
-        officeEntry.summary.zeroEffortBorderlineCount += 1;
-        roRow.zeroEffortBorderlineCount += 1;
-      }
-    }
-
-    if (item.isWorst) {
-      officeEntry.summary.worstCount += 1;
-      officeEntry.summary.worstNpl += item.npl;
-      roRow.worstCount += 1;
-      roRow.worstNpl += item.npl;
-    }
-  }
-
-  const summaries: OfficeTypeSummary[] = Array.from(officeMap.values()).map(
-    ({ summary, officerMap }) => {
-      const officers = Array.from(officerMap.values()).sort(
-        (a, b) =>
-          b.closingNpl - a.closingNpl ||
-          b.borderlineCount - a.borderlineCount ||
-          b.closingDebtor - a.closingDebtor,
-      );
-      return {
-        ...summary,
-        officers,
-      };
-    },
-  );
-
-  summaries.sort(
-    (a, b) =>
-      b.closingNpl - a.closingNpl ||
-      b.borderlineCount - a.borderlineCount ||
-      b.closingDebtor - a.closingDebtor,
-  );
-  return summaries;
-}
-
-export function computeBmAgeBuckets(
-  aersRecords: AersRecord[],
-  trackedContracts: TrackedContract[],
-): BmAgeBucketDatum[] {
-  const buckets: BmAgeBucketDatum[] = [
-    { code: '[A]', label: 'Zero & Below', shortLabel: '[A] ≤0', count: 0, closingDebtor: 0, nplAmount: 0, nplMillions: 0 },
-    { code: '[B]', label: '0.01~1.00', shortLabel: '[B] 0.01-1', count: 0, closingDebtor: 0, nplAmount: 0, nplMillions: 0 },
-    { code: '[C]', label: '1.01~1.99', shortLabel: '[C] 1.01-1.99', count: 0, closingDebtor: 0, nplAmount: 0, nplMillions: 0 },
-    { code: '[D]', label: '2.00~2.99', shortLabel: '[D] 2.00-2.99', count: 0, closingDebtor: 0, nplAmount: 0, nplMillions: 0 },
-    { code: '[E]', label: '3.00~3.99', shortLabel: '[E] 3.00-3.99', count: 0, closingDebtor: 0, nplAmount: 0, nplMillions: 0 },
-    { code: '[F]', label: '4.00~4.99', shortLabel: '[F] 4.00-4.99', count: 0, closingDebtor: 0, nplAmount: 0, nplMillions: 0 },
-    { code: '[G]', label: '5.00~5.99', shortLabel: '[G] 5.00-5.99', count: 0, closingDebtor: 0, nplAmount: 0, nplMillions: 0 },
-    { code: '[H]', label: '6.00~11.99', shortLabel: '[H] 6.00-11.99', count: 0, closingDebtor: 0, nplAmount: 0, nplMillions: 0 },
-    { code: '[I]', label: '12 & Above', shortLabel: '[I] 12+', count: 0, closingDebtor: 0, nplAmount: 0, nplMillions: 0 },
-  ];
-
-  const source =
-    aersRecords.length > 0
-      ? aersRecords.map((r) => ({
-          age: r.currentAge || 0,
-          debtor: r.closingDebtor || 0,
-          npl: r.npl || 0,
-        }))
-      : trackedContracts.map((c) => ({
-          age: c.currentAge || 0,
-          debtor: c.closingDebtor || 0,
-          npl: c.npl || 0,
-        }));
-
-  for (const row of source) {
-    const a = row.age;
-    let idx = 0;
-    if (a <= 0) idx = 0;
-    else if (a <= 1.0) idx = 1;
-    else if (a < 2.0) idx = 2;
-    else if (a <= 2.999) idx = 3;
-    else if (a <= 3.999) idx = 4;
-    else if (a <= 4.999) idx = 5;
-    else if (a <= 5.999) idx = 6;
-    else if (a <= 11.999) idx = 7;
-    else idx = 8;
-
-    buckets[idx].count += 1;
-    buckets[idx].closingDebtor += row.debtor;
-    buckets[idx].nplAmount += row.npl;
-  }
-
-  for (const b of buckets) {
-    b.nplMillions = Number((b.nplAmount / 1_000_000).toFixed(2));
-  }
-
-  return buckets;
-}
-
-export function computeBmOfficerPerformance(
-  aersRecords: AersRecord[],
-  trackedContracts: TrackedContract[],
-  role: 'RO' | 'MO',
-): BmOfficerPerformanceRow[] {
-  const matchesRole = (officeType?: string, recRo?: string, recMo?: string) => {
-    const norm = getNormalizedOfficerRole(officeType);
-    if (role === 'MO') return norm === 'MO';
-    if (norm === 'RO') return true;
-    // Only include blank officeType under RO if recoveryOfficer is explicitly set and marketingOfficer isn't
-    return norm === 'OTHER' && !officeType?.trim() && Boolean(recRo?.trim()) && !recMo?.trim();
-  };
-
-  const source =
-    aersRecords.length > 0
-      ? aersRecords
-          .filter((r) => matchesRole(r.officeType, r.recoveryOfficer, r.marketingOfficer))
-          .map((r) => ({
-            officer: getOfficerByOfficeType(r),
-            dueBudget: r.dueBudgetMonth || r.currentMonthDue || 0,
-            totalCollection: r.totalCollection || 0,
-            opNpl: r.opNpl || 0,
-            closingNpl: r.npl || 0,
-            closingDebtor: r.closingDebtor || 0,
-            opAge: r.opAge || 0,
-            currentAge: r.currentAge || 0,
-          }))
-      : trackedContracts
-          .filter((c) => matchesRole(c.officeType, c.recoveryOfficer || c.ro, c.marketingOfficer))
-          .map((c) => ({
-            officer: getOfficerByOfficeType(c),
-            dueBudget: c.currentMonthDue || 0,
-            totalCollection: c.totalCollection || 0,
-            opNpl: c.opNpl || 0,
-            closingNpl: c.npl || 0,
-            closingDebtor: c.closingDebtor || 0,
-            opAge: c.opAge || 0,
-            currentAge: c.currentAge || 0,
-          }));
-
-  const map = new Map<string, BmOfficerPerformanceRow>();
-
-  for (const item of source) {
-    let row = map.get(item.officer);
-    if (!row) {
-      row = {
-        officer: item.officer,
-        role,
-        totalCount: 0,
-        dueBudget: 0,
-        totalCollection: 0,
-        collectionEfficiencyPct: 0,
-        opNpl: 0,
-        openingNplCount: 0,
-        closingNpl: 0,
-        closingNplCount: 0,
-        netNplVariance: 0,
-        closingDebtor: 0,
-        belowOneCount: 0,
-        opBelowOneCount: 0,
-        belowOneRetentionPct: 0,
-        ratio90Pct: 0,
-      };
-      map.set(item.officer, row);
-    }
-
-    row.totalCount += 1;
-    row.dueBudget += item.dueBudget;
-    row.totalCollection += item.totalCollection;
-    row.opNpl += item.opNpl;
-    if (item.opNpl > 0) row.openingNplCount = (row.openingNplCount || 0) + 1;
-    row.closingNpl += item.closingNpl;
-    if (item.closingNpl > 0) row.closingNplCount = (row.closingNplCount || 0) + 1;
-    row.closingDebtor += item.closingDebtor;
-    if (item.currentAge <= 1.0) row.belowOneCount += 1;
-    if (item.opAge <= 1.0) row.opBelowOneCount += 1;
-  }
-
-  const rows = Array.from(map.values()).map((r) => {
-    const collectionEfficiencyPct =
-      r.dueBudget > 0
-        ? Math.round((r.totalCollection / r.dueBudget) * 1000) / 10
-        : 0;
-    const netNplVariance = r.closingNpl - r.opNpl;
-    const denom = r.opBelowOneCount > 0 ? r.opBelowOneCount : r.totalCount;
-    const belowOneRetentionPct =
-      denom > 0 ? Math.round((r.belowOneCount / denom) * 1000) / 10 : 0;
-    const ratio90Pct =
-      r.totalCount > 0
-        ? Math.round((r.belowOneCount / r.totalCount) * 1000) / 10
-        : 0;
-
-    return {
-      ...r,
-      collectionEfficiencyPct,
-      netNplVariance,
-      belowOneRetentionPct,
-      ratio90Pct,
-    };
-  });
-
-  rows.sort((a, b) => b.closingDebtor - a.closingDebtor);
-  return rows;
-}
-
-export function computeOfficerEffortSummary(
-  aersRecords: AersRecord[],
-  trackedContracts: TrackedContract[],
-  options?: {
-    scope?: 'aers' | 'tracked';
-    riskFilter?: 'all' | 'borderline' | 'npl';
-    mrpMap?: Map<string, MrpEnrichment>;
-  },
-): OfficerEffortSummaryRow[] {
-  const scope =
-    options?.scope ?? (aersRecords.length > 0 ? 'aers' : 'tracked');
-  const riskFilter = options?.riskFilter ?? 'all';
-  const mrpMap = options?.mrpMap;
-
-  const source =
-    scope === 'aers' && aersRecords.length > 0
-      ? aersRecords.map((r) => {
-          const mrp = mrpMap?.get(normalizeContractNo(r.contractNo));
-          return {
-            ro: getOfficerByOfficeType(r),
-            officeType:
-              (r.officeType || 'Unassigned Office').trim() ||
-              'Unassigned Office',
-            actualDpd: r.actualDpd || 0,
-            opAge: r.opAge || 0,
-            monthEndForecastDpd: r.monthEndForecastDpd || 0,
-            npl: r.npl || 0,
-            opNpl: r.opNpl || 0,
-            capitalOutstanding: r.capitalOutstanding || 0,
-            opCapitalOutstanding: r.opCapitalOutstanding || 0,
-            capitalArrears: r.capitalArrears || 0,
-            closingDebtor: r.closingDebtor || 0,
-            assignOfficerEfforts: r.assignOfficerEfforts || 0,
-            totalEfforts: r.totalEfforts || 0,
-            mrp,
-            currentSituation: undefined as ContractSituation | undefined,
-          };
-        })
-      : trackedContracts.map((c) => ({
-          ro: getOfficerByOfficeType(c),
-          officeType:
-            (c.officeType || 'Unassigned Office').trim() ||
-            'Unassigned Office',
-          actualDpd: c.actualDpd || 0,
-          opAge: c.opAge || 0,
-          monthEndForecastDpd: c.monthEndForecastDpd || 0,
-          npl: c.npl || 0,
-          opNpl: c.opNpl || 0,
-          capitalOutstanding: c.capitalOutstanding || 0,
-          opCapitalOutstanding: c.opCapitalOutstanding || 0,
-          capitalArrears: c.capitalArrears || 0,
-          closingDebtor: c.closingDebtor || 0,
-          assignOfficerEfforts: c.assignOfficerEfforts || 0,
-          totalEfforts: c.totalEfforts || 0,
-          mrp: c.mrp ?? mrpMap?.get(normalizeContractNo(c.contractNo)),
-          currentSituation: c.currentSituation,
-        }));
-
-  const grouped = new Map<string, OfficerEffortSummaryRow>();
-
-  for (const item of source) {
-    const isNpl = isCurrentNplAccount(item);
-    const isBorderline = isBorderlineNplAccount(item, item.mrp);
-
-    if (!isNpl && !isBorderline) continue;
-    if (riskFilter === 'npl' && !isNpl) continue;
-    if (riskFilter === 'borderline' && !isBorderline) continue;
-
-    const groupKey = `${item.ro}__${item.officeType}`;
-    let row = grouped.get(groupKey);
-    if (!row) {
-      row = {
-        ro: item.ro,
-        officeType: item.officeType,
-        highRiskCount: 0,
-        borderlineCount: 0,
-        nplCount: 0,
-        assignOfficerEfforts: 0,
-        borderlineAssignEfforts: 0,
-        nplAssignEfforts: 0,
-        totalEfforts: 0,
-        avgAssignEfforts: 0,
-        zeroEffortCount: 0,
-        highRiskExposure: 0,
-      };
-      grouped.set(groupKey, row);
-    }
-
-    row.highRiskCount += 1;
-    if (isBorderline) {
-      row.borderlineCount += 1;
-      row.borderlineAssignEfforts += item.assignOfficerEfforts;
-    }
-    if (isNpl) {
-      row.nplCount += 1;
-      row.nplAssignEfforts += item.assignOfficerEfforts;
-    }
-
-    row.assignOfficerEfforts += item.assignOfficerEfforts;
-    row.totalEfforts += item.totalEfforts;
-    if (item.assignOfficerEfforts <= 0) {
-      row.zeroEffortCount += 1;
-    }
-    row.highRiskExposure += getCapitalNplExposure(item);
-  }
-
-  const rows = Array.from(grouped.values()).map((r) => ({
-    ...r,
-    avgAssignEfforts:
-      r.highRiskCount > 0
-        ? Math.round((r.assignOfficerEfforts / r.highRiskCount) * 10) / 10
-        : 0,
-  }));
-
-  rows.sort(
-    (a, b) =>
-      b.assignOfficerEfforts - a.assignOfficerEfforts ||
-      b.totalEfforts - a.totalEfforts ||
-      b.highRiskCount - a.highRiskCount,
-  );
-
-  return rows;
-}
-
-export function computeAgeGroupEfforts(
-  records: AersRecord[],
-): AgeGroupEffortRow[] {
-  const groups: AgeGroupEffortRow[] = [
-    {
-      key: 'below_1',
-      label: 'Age ≤ 1.00 (Below 1 / Performing)',
-      shortLabel: '≤ 1.00',
-      count: 0,
-      assignOfficerEfforts: 0,
-      totalEfforts: 0,
-      zeroEffortCount: 0,
-      avgAssignEfforts: 0,
-      closingDebtor: 0,
-      nplAmount: 0,
-    },
-    {
-      key: 'age_1_2',
-      label: 'Age 1.01 – 1.99 (90-Ratio Quick Win)',
-      shortLabel: '1.01 – 1.99',
-      count: 0,
-      assignOfficerEfforts: 0,
-      totalEfforts: 0,
-      zeroEffortCount: 0,
-      avgAssignEfforts: 0,
-      closingDebtor: 0,
-      nplAmount: 0,
-    },
-    {
-      key: 'age_2_3',
-      label: 'Age 2.00 – 2.99 (Borderline 61–90 DPD)',
-      shortLabel: '2.00 – 2.99',
-      count: 0,
-      assignOfficerEfforts: 0,
-      totalEfforts: 0,
-      zeroEffortCount: 0,
-      avgAssignEfforts: 0,
-      closingDebtor: 0,
-      nplAmount: 0,
-    },
-    {
-      key: 'age_3_6',
-      label: 'Age 3.00 – 5.99 (Active NPL 91–180 DPD)',
-      shortLabel: '3.00 – 5.99',
-      count: 0,
-      assignOfficerEfforts: 0,
-      totalEfforts: 0,
-      zeroEffortCount: 0,
-      avgAssignEfforts: 0,
-      closingDebtor: 0,
-      nplAmount: 0,
-    },
-    {
-      key: 'age_6_plus',
-      label: 'Age 6.00+ (Hard NPL 180+ DPD)',
-      shortLabel: '6.00+',
-      count: 0,
-      assignOfficerEfforts: 0,
-      totalEfforts: 0,
-      zeroEffortCount: 0,
-      avgAssignEfforts: 0,
-      closingDebtor: 0,
-      nplAmount: 0,
-    },
-  ];
-
-  for (const r of records) {
-    const age = Number(r.currentAge) || 0;
-    let idx = 0;
-    if (age <= 1.0) idx = 0;
-    else if (age < 2.0) idx = 1;
-    else if (age < 3.0) idx = 2;
-    else if (age < 6.0) idx = 3;
-    else idx = 4;
-
-    const g = groups[idx];
-    const assignEff = Number(r.assignOfficerEfforts) || 0;
-    const totalEff = Number(r.totalEfforts) || 0;
-    g.count += 1;
-    g.assignOfficerEfforts += assignEff;
-    g.totalEfforts += totalEff;
-    if (assignEff <= 0) g.zeroEffortCount += 1;
-    g.closingDebtor += Number(r.closingDebtor) || 0;
-    g.nplAmount += Number(r.npl) || 0;
-  }
-
-  for (const g of groups) {
-    g.avgAssignEfforts =
-      g.count > 0 ? Math.round((g.assignOfficerEfforts / g.count) * 10) / 10 : 0;
-  }
-
-  return groups;
-}
-
-export function extractBelowOneQuickWins(
-  records: AersRecord[],
-): BelowOneQuickWinItem[] {
-  return records
-    .filter((r) => {
-      const age = Number(r.currentAge) || 0;
-      return age > 1.0 && age < 2.0;
-    })
-    .map((r) => {
-      const currentAge = Number(r.currentAge) || 0;
-      return {
-        contractNo: normalizeContractNo(r.contractNo),
-        cusName: r.cusName || 'Unnamed Client',
-        officer: getOfficerByOfficeType(r),
-        officeType: (r.officeType || 'RO').trim() || 'RO',
-        opAge: Number(r.opAge) || 0,
-        currentAge,
-        excessAge: Math.round((currentAge - 1.0) * 100) / 100,
-        actualDpd: Number(r.actualDpd) || 0,
-        closingDebtor: Number(r.closingDebtor) || 0,
-        currentMonthDue: Number(r.currentMonthDue || r.dueBudgetMonth) || 0,
-        totalCollection: Number(r.totalCollection) || 0,
-        assignOfficerEfforts: Number(r.assignOfficerEfforts) || 0,
-        totalEfforts: Number(r.totalEfforts) || 0,
-        lastPayDate: r.lastPayDate || '',
-        lastPaidAmount: Number(r.lastPaidAmount) || 0,
-      };
-    })
-    .sort(
-      (a, b) =>
-        a.currentAge - b.currentAge ||
-        a.closingDebtor - b.closingDebtor,
-    );
-}
-
-export function computeBelowThreeCollectionSnapshot(
-  records: AersRecord[],
-  maxStoredContracts = 1500,
-  bmDashboardBelowThree?: BmDashboardBelowThreeExtracted,
-): BelowThreeCollectionSnapshot {
-  const below3 = records.filter((r) => (Number(r.currentAge) || 0) < 3.0);
-
-  const subBuckets: BelowThreeSubBucket[] = [
-    {
-      key: 'zero_below',
-      label: 'Age ≤ 0.00 (Advance / Zero)',
-      shortLabel: '≤ 0.00',
-      totalCount: 0,
-      paidCount: 0,
-      notPaidCount: 0,
-      paidPct: 0,
-      dueAmount: 0,
-      collectedAmount: 0,
-      varianceAmount: 0,
-      collectionPct: 0,
-    },
-    {
-      key: 'age_0_1',
-      label: 'Age 0.01 – 1.00 (Current)',
-      shortLabel: '0.01 – 1.00',
-      totalCount: 0,
-      paidCount: 0,
-      notPaidCount: 0,
-      paidPct: 0,
-      dueAmount: 0,
-      collectedAmount: 0,
-      varianceAmount: 0,
-      collectionPct: 0,
-    },
-    {
-      key: 'age_1_2',
-      label: 'Age 1.01 – 1.99 (1–2 Arrears)',
-      shortLabel: '1.01 – 1.99',
-      totalCount: 0,
-      paidCount: 0,
-      notPaidCount: 0,
-      paidPct: 0,
-      dueAmount: 0,
-      collectedAmount: 0,
-      varianceAmount: 0,
-      collectionPct: 0,
-    },
-    {
-      key: 'age_2_3',
-      label: 'Age 2.00 – 2.99 (Borderline Pre-NPL)',
-      shortLabel: '2.00 – 2.99',
-      totalCount: 0,
-      paidCount: 0,
-      notPaidCount: 0,
-      paidPct: 0,
-      dueAmount: 0,
-      collectedAmount: 0,
-      varianceAmount: 0,
-      collectionPct: 0,
-    },
-  ];
-
-  interface OfficerAcc {
-    officer: string;
-    role: string;
-    totalCount: number;
-    paidCount: number;
-    notPaidCount: number;
-    partialPaidCount: number;
-    unpaidWithDueCount: number;
-    unpaidDueSum: number;
-    dueAmount: number;
-    collectedAmount: number;
-    subBuckets: {
-      below1: { total: number; paid: number; notPaid: number };
-      age1to2: { total: number; paid: number; notPaid: number };
-      age2to3: { total: number; paid: number; notPaid: number };
-    };
-  }
-
-  const officerMap = new Map<string, OfficerAcc>();
-  const allContractItems: BelowThreeContractItem[] = [];
-
-  let totalPaid = 0;
-  let totalNotPaid = 0;
-  let totalPartialPaid = 0;
-  let totalUnpaidWithDue = 0;
-  let totalUnpaidDueSum = 0;
-  let totalDue = 0;
-  let totalCollected = 0;
-
-  for (const r of below3) {
-    const currentAge = Number(r.currentAge) || 0;
-    const opAge = Number(r.opAge) || 0;
-    const due = Math.max(0, Number(r.dueBudgetMonth || r.currentMonthDue) || 0);
-    const coll = Math.max(0, Number(r.totalCollection) || 0);
-    const isPaid = coll > 0;
-    const isFullPaid = due > 0 ? coll >= due : isPaid;
-    const isPartial = isPaid && due > 0 && coll < due;
-    const variance = coll - due;
-
-    totalDue += due;
-    totalCollected += coll;
-
-    if (isPaid) {
-      totalPaid += 1;
-      if (isPartial) totalPartialPaid += 1;
-    } else {
-      totalNotPaid += 1;
-      if (due > 0) {
-        totalUnpaidWithDue += 1;
-        totalUnpaidDueSum += due;
-      }
-    }
-
-    const bucket =
-      currentAge <= 0
-        ? subBuckets[0]
-        : currentAge <= 1.0
-          ? subBuckets[1]
-          : currentAge < 2.0
-            ? subBuckets[2]
-            : subBuckets[3];
-
-    bucket.totalCount += 1;
-    if (isPaid) bucket.paidCount += 1;
-    else bucket.notPaidCount += 1;
-    bucket.dueAmount += due;
-    bucket.collectedAmount += coll;
-
-    const officer = getOfficerByOfficeType(r);
-    const normRole = getNormalizedOfficerRole(r.officeType);
-    const role = normRole === 'MO' ? 'MO' : normRole === 'RO' ? 'RO' : (r.officeType || 'RO').trim().toUpperCase();
-    const offKey = `${role}::${officer.toLowerCase()}`;
-
-    const off =
-      officerMap.get(offKey) ?? {
-        officer,
-        role,
-        totalCount: 0,
-        paidCount: 0,
-        notPaidCount: 0,
-        partialPaidCount: 0,
-        unpaidWithDueCount: 0,
-        unpaidDueSum: 0,
-        dueAmount: 0,
-        collectedAmount: 0,
-        subBuckets: {
-          below1: { total: 0, paid: 0, notPaid: 0 },
-          age1to2: { total: 0, paid: 0, notPaid: 0 },
-          age2to3: { total: 0, paid: 0, notPaid: 0 },
-        },
-      };
-
-    off.totalCount += 1;
-    off.dueAmount += due;
-    off.collectedAmount += coll;
-    if (isPaid) {
-      off.paidCount += 1;
-      if (isPartial) off.partialPaidCount += 1;
-    } else {
-      off.notPaidCount += 1;
-      if (due > 0) {
-        off.unpaidWithDueCount += 1;
-        off.unpaidDueSum += due;
-      }
-    }
-
-    const offSub =
-      currentAge <= 1.0
-        ? off.subBuckets.below1
-        : currentAge < 2.0
-          ? off.subBuckets.age1to2
-          : off.subBuckets.age2to3;
-    offSub.total += 1;
-    if (isPaid) offSub.paid += 1;
-    else offSub.notPaid += 1;
-
-    officerMap.set(offKey, off);
-
-    allContractItems.push({
-      contractNo: normalizeContractNo(r.contractNo),
-      cusName: r.cusName || 'Unnamed Client',
-      officer,
-      officeType: role,
-      opAge,
-      currentAge,
-      actualDpd: Number(r.actualDpd) || 0,
-      currentMonthDue: due,
-      totalCollection: coll,
-      varianceAmount: variance,
-      isPaid,
-      isFullPaid,
-      lastPayDate: r.lastPayDate || '',
-      lastPaidAmount: Number(r.lastPaidAmount) || 0,
-      closingDebtor: Number(r.closingDebtor) || 0,
-      assignOfficerEfforts: Number(r.assignOfficerEfforts) || 0,
-      totalEfforts: Number(r.totalEfforts) || 0,
-      nextDueDate: r.nextDueDate || '',
-    });
-  }
-
-  for (const b of subBuckets) {
-    b.varianceAmount = Math.round(b.collectedAmount - b.dueAmount);
-    b.paidPct =
-      b.totalCount > 0 ? Math.round((b.paidCount / b.totalCount) * 1000) / 10 : 0;
-    b.collectionPct =
-      b.dueAmount > 0 ? Math.round((b.collectedAmount / b.dueAmount) * 1000) / 10 : 0;
-  }
-
-  const bmOfficerLookup = new Map<
-    string,
-    BmDashboardBelowThreeExtracted['byOfficer'][number]
-  >();
-  if (bmDashboardBelowThree?.byOfficer?.length) {
-    for (const row of bmDashboardBelowThree.byOfficer) {
-      if (row.role) {
-        bmOfficerLookup.set(`${row.role.toUpperCase()}::${row.officer.toLowerCase()}`, row);
-      }
-      if (!bmOfficerLookup.has(row.officer.toLowerCase())) {
-        bmOfficerLookup.set(row.officer.toLowerCase(), row);
-      }
-    }
-  }
-
-  let bmOfficerMatchCount = 0;
-  const byOfficer: BelowThreeOfficerRow[] = Array.from(officerMap.values())
-    .map((o) => {
-      const bmOff =
-        bmOfficerLookup.get(`${o.role.toUpperCase()}::${o.officer.toLowerCase()}`) ??
-        bmOfficerLookup.get(o.officer.toLowerCase());
-      const effectiveDue = bmOff ? bmOff.targetAmount : o.dueAmount;
-      const effectiveColl = bmOff ? bmOff.collectedAmount : o.collectedAmount;
-      const effectiveTotalCount = bmOff?.totalCount ?? o.totalCount;
-      const effectivePaidCount = bmOff?.paidCount ?? o.paidCount;
-      const effectiveNotPaidCount =
-        bmOff?.notPaidCount ??
-        (bmOff?.paidCount !== undefined
-          ? Math.max(0, effectiveTotalCount - bmOff.paidCount)
-          : o.notPaidCount);
-      if (bmOff) bmOfficerMatchCount += 1;
-
-      const variance = effectiveColl - effectiveDue;
-      const shortfall = Math.max(0, -variance);
-      const avgDuePerUnpaid =
-        o.unpaidWithDueCount > 0
-          ? o.unpaidDueSum / o.unpaidWithDueCount
-          : effectiveTotalCount > 0
-            ? effectiveDue / effectiveTotalCount
-            : 0;
-      const contractsNeededAgainstDue =
-        bmOff?.contractsNeeded !== undefined
-          ? bmOff.contractsNeeded
-          : shortfall <= 0
-            ? 0
-            : avgDuePerUnpaid > 0
-              ? Math.min(
-                  Math.max(effectiveNotPaidCount + o.partialPaidCount, 1),
-                  Math.ceil(shortfall / avgDuePerUnpaid),
-                )
-              : o.unpaidWithDueCount;
-
-      return {
-        officer: o.officer,
-        role: bmOff?.role || o.role,
-        totalCount: effectiveTotalCount,
-        paidCount: effectivePaidCount,
-        notPaidCount: effectiveNotPaidCount,
-        paidRatioPct:
-          effectiveTotalCount > 0
-            ? Math.round((effectivePaidCount / effectiveTotalCount) * 1000) / 10
-            : 0,
-        partialPaidCount: o.partialPaidCount,
-        unpaidWithDueCount: o.unpaidWithDueCount,
-        contractsNeededAgainstDue,
-        dueAmount: Math.round(effectiveDue),
-        collectedAmount: Math.round(effectiveColl),
-        varianceAmount: Math.round(variance),
-        collectionPct:
-          bmOff && bmOff.collectionPct > 0
-            ? bmOff.collectionPct
-            : effectiveDue > 0
-              ? Math.round((effectiveColl / effectiveDue) * 1000) / 10
-              : 0,
-        avgDuePerUnpaid: Math.round(avgDuePerUnpaid),
-        subBuckets: o.subBuckets,
-        fromBmSheet: Boolean(bmOff),
-      };
-    })
-    .sort((a, b) => a.varianceAmount - b.varianceAmount);
-
-  const hasBmSheet = Boolean(
-    bmDashboardBelowThree && bmDashboardBelowThree.targetAmount >= 100_000,
-  );
-  const finalDue = hasBmSheet
-    ? bmDashboardBelowThree!.targetAmount
-    : Math.round(totalDue);
-  const finalCollected = hasBmSheet
-    ? bmDashboardBelowThree!.collectedAmount
-    : Math.round(totalCollected);
-  const finalVariance = Math.round(finalCollected - finalDue);
-  const finalCollPct =
-    hasBmSheet && bmDashboardBelowThree!.collectionPct > 0
-      ? bmDashboardBelowThree!.collectionPct
-      : finalDue > 0
-        ? Math.round((finalCollected / finalDue) * 1000) / 10
-        : 0;
-
-  const finalTotalCount = bmDashboardBelowThree?.totalCount ?? below3.length;
-  const finalPaidCount = bmDashboardBelowThree?.paidCount ?? totalPaid;
-  const finalNotPaidCount =
-    bmDashboardBelowThree?.notPaidCount ??
-    (bmDashboardBelowThree?.paidCount !== undefined
-      ? Math.max(0, finalTotalCount - bmDashboardBelowThree.paidCount)
-      : totalNotPaid);
-
-  const totalShortfall = Math.max(0, -finalVariance);
-  const avgBranchDue =
-    totalUnpaidWithDue > 0
-      ? totalUnpaidDueSum / totalUnpaidWithDue
-      : finalTotalCount > 0
-        ? finalDue / finalTotalCount
-        : 0;
-  const totalContractsNeeded =
-    bmDashboardBelowThree?.contractsNeeded !== undefined
-      ? bmDashboardBelowThree.contractsNeeded
-      : totalShortfall <= 0
-        ? 0
-        : avgBranchDue > 0
-          ? Math.min(
-              Math.max(finalNotPaidCount + totalPartialPaid, 1),
-              Math.ceil(totalShortfall / avgBranchDue),
-            )
-          : totalUnpaidWithDue;
-
-  // Sort contracts so highest-priority Not Paid (with largest due & closest to 3.0 age) appear first
-  allContractItems.sort((a, b) => {
-    if (a.isPaid !== b.isPaid) return a.isPaid ? 1 : -1;
-    if (!a.isPaid) {
-      return b.currentMonthDue - a.currentMonthDue || b.currentAge - a.currentAge;
-    }
-    if (a.isFullPaid !== b.isFullPaid) return a.isFullPaid ? 1 : -1;
-    return b.currentMonthDue - a.currentMonthDue;
-  });
-
-  // Cap stored contracts in snapshot metadata to stay localStorage-safe while retaining unpaid priority
-  const storedContracts =
-    allContractItems.length > maxStoredContracts
-      ? allContractItems.slice(0, maxStoredContracts)
-      : allContractItems;
-
-  return {
-    source: hasBmSheet ? 'bm_dashboard_sheet' : 'full_aers_workbook',
-    bmSheetName: bmDashboardBelowThree?.sheetName,
-    bmSheetTargetAmount: bmDashboardBelowThree?.targetAmount,
-    bmSheetCollectedAmount: bmDashboardBelowThree?.collectedAmount,
-    bmSheetVarianceAmount: bmDashboardBelowThree?.varianceAmount,
-    bmSheetCollectionPct: bmDashboardBelowThree?.collectionPct,
-    bmSheetOfficerMatchCount: bmOfficerMatchCount,
-    aersDueAmount: Math.round(totalDue),
-    aersCollectedAmount: Math.round(totalCollected),
-    isEstimatedPaidSplit: false,
-    totalCount: finalTotalCount,
-    paidCount: finalPaidCount,
-    notPaidCount: finalNotPaidCount,
-    paidRatioPct:
-      finalTotalCount > 0
-        ? Math.round((finalPaidCount / finalTotalCount) * 1000) / 10
-        : 0,
-    partialPaidCount: totalPartialPaid,
-    unpaidWithDueCount: totalUnpaidWithDue,
-    contractsNeededAgainstDue: totalContractsNeeded,
-    dueAmount: finalDue,
-    collectedAmount: finalCollected,
-    varianceAmount: finalVariance,
-    collectionPct: finalCollPct,
-    subBuckets,
-    byOfficer,
-    contracts: storedContracts,
-  };
-}
-
-/**
- * Reconciles accurate full-branch Below-3 (< 3.00) figures even on legacy snapshots
- * that don't yet have `bmBranchSnapshot.belowThreeSummary` stored:
- * Because ALL age >= 3.00 (NPL 3+) accounts exist in `aersRecords`, subtracting each
- * officer's >= 3.00 accounts from `bmBranchSnapshot.roPerformance + moPerformance`
- * yields the exact Full-Branch Below-3 Count, Monthly Due, Collected, and Variance.
- */
-export function reconcileBelowThreeFromBmSnapshot(
-  aersRecords: AersRecord[],
-  bmBranchSnapshot?: AersMetadata['bmBranchSnapshot'],
-): BelowThreeCollectionSnapshot {
-  const base = computeBelowThreeCollectionSnapshot(aersRecords, 2000);
-  if (
-    !bmBranchSnapshot ||
-    (!bmBranchSnapshot.roPerformance?.length &&
-      !bmBranchSnapshot.moPerformance?.length)
-  ) {
-    return { ...base, source: 'filtered_aers' };
-  }
-
-  const allBmOfficers = [
-    ...(bmBranchSnapshot.roPerformance || []),
-    ...(bmBranchSnapshot.moPerformance || []),
-  ];
-
-  // Aggregate exact >= 3.00 accounts per officer from loaded aersRecords
-  const age3PlusByOff = new Map<
-    string,
-    { count: number; due: number; coll: number }
-  >();
-  const aersB3ByOff = new Map<
-    string,
-    {
-      count: number;
-      paid: number;
-      notPaid: number;
-      partial: number;
-      unpaidWithDue: number;
-      unpaidDueSum: number;
-      due: number;
-      coll: number;
-      subBuckets: BelowThreeOfficerRow['subBuckets'];
-    }
-  >();
-
-  for (const r of aersRecords) {
-    const off = getOfficerByOfficeType(r);
-    const normRole = getNormalizedOfficerRole(r.officeType);
-    const role = normRole === 'MO' ? 'MO' : 'RO';
-    const key = `${role}::${off.toLowerCase()}`;
-    const due = Math.max(0, Number(r.dueBudgetMonth || r.currentMonthDue) || 0);
-    const coll = Math.max(0, Number(r.totalCollection) || 0);
-    const age = Number(r.currentAge) || 0;
-    if (age >= 3.0) {
-      const cur = age3PlusByOff.get(key) ?? { count: 0, due: 0, coll: 0 };
-      cur.count += 1;
-      cur.due += due;
-      cur.coll += coll;
-      age3PlusByOff.set(key, cur);
-    } else {
-      const cur = aersB3ByOff.get(key) ?? {
-        count: 0,
-        paid: 0,
-        notPaid: 0,
-        partial: 0,
-        unpaidWithDue: 0,
-        unpaidDueSum: 0,
-        due: 0,
-        coll: 0,
-        subBuckets: {
-          below1: { total: 0, paid: 0, notPaid: 0 },
-          age1to2: { total: 0, paid: 0, notPaid: 0 },
-          age2to3: { total: 0, paid: 0, notPaid: 0 },
-        },
-      };
-      const isPaid = coll > 0;
-      const isPartial = isPaid && due > 0 && coll < due;
-      cur.count += 1;
-      cur.due += due;
-      cur.coll += coll;
-      if (isPaid) {
-        cur.paid += 1;
-        if (isPartial) cur.partial += 1;
-      } else {
-        cur.notPaid += 1;
-        if (due > 0) {
-          cur.unpaidWithDue += 1;
-          cur.unpaidDueSum += due;
-        }
-      }
-      const sub =
-        age <= 1.0
-          ? cur.subBuckets.below1
-          : age < 2.0
-            ? cur.subBuckets.age1to2
-            : cur.subBuckets.age2to3;
-      sub.total += 1;
-      if (isPaid) sub.paid += 1;
-      else sub.notPaid += 1;
-      aersB3ByOff.set(key, cur);
-    }
-  }
-
-  let totalCount = 0;
-  let totalPaid = 0;
-  let totalNotPaid = 0;
-  let totalPartial = 0;
-  let totalUnpaidWithDue = 0;
-  let totalDue = 0;
-  let totalCollected = 0;
-  let totalNeeded = 0;
-
-  const byOfficer: BelowThreeOfficerRow[] = allBmOfficers
-    .map((bmOff) => {
-      const roleKey = `${bmOff.role}::${bmOff.officer.toLowerCase()}`;
-      const s3 = age3PlusByOff.get(roleKey) ?? { count: 0, due: 0, coll: 0 };
-      const sb3 = aersB3ByOff.get(roleKey);
-      const b3Total = Math.max(0, bmOff.totalCount - s3.count);
-      const b3Due = Math.max(0, Math.round(bmOff.dueBudget - s3.due));
-      const b3Coll = Math.max(0, Math.round(bmOff.totalCollection - s3.coll));
-      const variance = b3Coll - b3Due;
-      const collPct =
-        b3Due > 0 ? Math.round((b3Coll / b3Due) * 1000) / 10 : 0;
-
-      // Exact counts for indexed AERS <3 + ratio-reconciled split for excluded regular (<1) accounts
-      const indexedCnt = sb3?.count ?? 0;
-      const indexedPaid = sb3?.paid ?? 0;
-      const indexedNotPaid = sb3?.notPaid ?? 0;
-      const indexedDue = sb3?.due ?? 0;
-      const indexedColl = sb3?.coll ?? 0;
-
-      const excludedRegCnt = Math.max(0, b3Total - indexedCnt);
-      const excludedDue = Math.max(0, b3Due - indexedDue);
-      const excludedColl = Math.max(0, b3Coll - indexedColl);
-      const estRegPaidRatio =
-        excludedDue > 0 ? Math.min(1, Math.max(0, excludedColl / excludedDue)) : 1;
-      const estRegPaid = Math.min(
-        excludedRegCnt,
-        Math.round(excludedRegCnt * estRegPaidRatio),
-      );
-      const estRegNotPaid = Math.max(0, excludedRegCnt - estRegPaid);
-
-      const paidCount = indexedPaid + estRegPaid;
-      const notPaidCount = indexedNotPaid + estRegNotPaid;
-      const partialPaidCount = sb3?.partial ?? 0;
-      const unpaidWithDueCount = (sb3?.unpaidWithDue ?? 0) + estRegNotPaid;
-
-      const avgDue = b3Total > 0 ? b3Due / b3Total : 0;
-      const shortfall = Math.max(0, -variance);
-      const contractsNeededAgainstDue =
-        shortfall <= 0
-          ? 0
-          : avgDue > 0
-            ? Math.min(b3Total, Math.ceil(shortfall / avgDue))
-            : unpaidWithDueCount;
-
-      totalCount += b3Total;
-      totalPaid += paidCount;
-      totalNotPaid += notPaidCount;
-      totalPartial += partialPaidCount;
-      totalUnpaidWithDue += unpaidWithDueCount;
-      totalDue += b3Due;
-      totalCollected += b3Coll;
-      totalNeeded += contractsNeededAgainstDue;
-
-      const subBuckets = sb3
-        ? {
-            below1: {
-              total: sb3.subBuckets.below1.total + excludedRegCnt,
-              paid: sb3.subBuckets.below1.paid + estRegPaid,
-              notPaid: sb3.subBuckets.below1.notPaid + estRegNotPaid,
-            },
-            age1to2: sb3.subBuckets.age1to2,
-            age2to3: sb3.subBuckets.age2to3,
-          }
-        : {
-            below1: { total: excludedRegCnt, paid: estRegPaid, notPaid: estRegNotPaid },
-            age1to2: { total: 0, paid: 0, notPaid: 0 },
-            age2to3: { total: 0, paid: 0, notPaid: 0 },
-          };
-
-      return {
-        officer: bmOff.officer,
-        role: bmOff.role,
-        totalCount: b3Total,
-        paidCount,
-        notPaidCount,
-        paidRatioPct:
-          b3Total > 0 ? Math.round((paidCount / b3Total) * 1000) / 10 : 0,
-        partialPaidCount,
-        unpaidWithDueCount,
-        contractsNeededAgainstDue,
-        dueAmount: b3Due,
-        collectedAmount: b3Coll,
-        varianceAmount: variance,
-        collectionPct: collPct,
-        avgDuePerUnpaid: Math.round(avgDue),
-        subBuckets,
-      };
-    })
-    .sort((a, b) => a.varianceAmount - b.varianceAmount);
-
-  // Align sub-buckets [A]..[D] with exact BM ageBuckets counts when available
-  const bmBuckets = bmBranchSnapshot.ageBuckets || [];
-  const subBuckets: BelowThreeSubBucket[] = base.subBuckets.map((sb, idx) => {
-    const bmB = bmBuckets[idx];
-    if (!bmB) return sb;
-    const extraCount = Math.max(0, bmB.count - sb.totalCount);
-    const branchCollRatio = totalDue > 0 ? Math.min(1, totalCollected / totalDue) : 0.78;
-    const estExtraPaid = Math.round(extraCount * branchCollRatio);
-    const estExtraNotPaid = extraCount - estExtraPaid;
-    const nextTotal = bmB.count;
-    const nextPaid = sb.paidCount + estExtraPaid;
-    const nextNotPaid = Math.max(0, nextTotal - nextPaid);
-    return {
-      ...sb,
-      totalCount: nextTotal,
-      paidCount: nextPaid,
-      notPaidCount: nextNotPaid,
-      paidPct: nextTotal > 0 ? Math.round((nextPaid / nextTotal) * 1000) / 10 : 0,
-      collectionPct:
-        sb.dueAmount > 0 && extraCount === 0
-          ? sb.collectionPct
-          : Math.round(branchCollRatio * 1000) / 10,
-    };
-  });
-
-  const totalVariance = totalCollected - totalDue;
-  const totalCollPct =
-    totalDue > 0 ? Math.round((totalCollected / totalDue) * 1000) / 10 : 0;
-
-  return {
-    source: 'bm_reconciled_snapshot',
-    aersDueAmount: totalDue,
-    aersCollectedAmount: totalCollected,
-    isEstimatedPaidSplit: true,
-    totalCount,
-    paidCount: totalPaid,
-    notPaidCount: totalNotPaid,
-    paidRatioPct:
-      totalCount > 0 ? Math.round((totalPaid / totalCount) * 1000) / 10 : 0,
-    partialPaidCount: totalPartial,
-    unpaidWithDueCount: totalUnpaidWithDue,
-    contractsNeededAgainstDue: totalNeeded,
-    dueAmount: totalDue,
-    collectedAmount: totalCollected,
-    varianceAmount: totalVariance,
-    collectionPct: totalCollPct,
-    subBuckets,
-    byOfficer,
-    contracts: base.contracts,
-  };
-}
-
-export function computeStaffDailySnapshotMap(
-  aersRecords: AersRecord[],
-  staffAssignments: StaffAssignedContract[],
-  monthKey?: string,
-  compactLookup?: Record<string, CompactContractSnapshot>,
-  activeReportMonth?: string,
-): Record<string, StaffDailySnapshotEntry> {
-  const result: Record<string, StaffDailySnapshotEntry> = {};
-  if (!Array.isArray(staffAssignments) || staffAssignments.length === 0) {
-    return result;
-  }
-
-  const targetMonth = monthKey || getTodayISO().slice(0, 7);
-  const scoped = staffAssignments.filter((a) => a && a.monthKey === targetMonth);
-  const rawList = scoped.length > 0 ? scoped : staffAssignments;
-
-  // Deduplicate by unique ID (monthKey::contractNo)
-  const dedupedByKey = new Map<string, StaffAssignedContract>();
-  for (const item of rawList) {
-    const normNo = normalizeContractNo(item.contractNo || '');
-    if (!normNo) continue;
-    dedupedByKey.set(`${item.monthKey}::${normNo}`, item);
-  }
-  const activeList = Array.from(dedupedByKey.values());
-
-  const aersByNo = new Map<string, AersRecord>();
-  for (const r of aersRecords) {
-    if (r?.contractNo) {
-      aersByNo.set(normalizeContractNo(r.contractNo), r);
-    }
-  }
-
-  const grouped = new Map<
-    string,
-    {
-      assignedCount: number;
-      paidCount: number;
-      totalDue: number;
-      totalCollection: number;
-      openingDebtor: number;
-      closingDebtor: number;
-      opAgeSum: number;
-      closingAgeSum: number;
-      reducingCount: number;
-      worseningCount: number;
-      assignEfforts: number;
-    }
-  >();
-
-  for (const assignment of activeList) {
-    const name = assignment.staffName;
-    if (!name) continue;
-    const normNo = normalizeContractNo(assignment.contractNo);
-    const rec = aersByNo.get(normNo);
-    const snap = compactLookup?.[normNo];
-
-    const due =
-      Number(
-        rec?.currentMonthDue ||
-          rec?.dueBudgetMonth ||
-          snap?.du ||
-          assignment.assignedDue,
-      ) || 0;
-    const coll =
-      Number(rec?.totalCollection ?? snap?.co ?? assignment.assignedCollection ?? 0) || 0;
-    const lastPayDate = rec?.lastPayDate || snap?.lp || assignment.assignedLastPayDate || '';
-    const lastPaidAmount =
-      Number(rec?.lastPaidAmount ?? snap?.la ?? assignment.assignedLastPaidAmount ?? 0) || 0;
-
-    const opAge = Number(rec?.opAge ?? snap?.oa ?? assignment.assignedOpAge) || 0;
-    const closingAge =
-      Number(rec?.currentAge ?? snap?.ca ?? assignment.assignedCurrentAge ?? assignment.assignedOpAge) || 0;
-    const opDebtor =
-      Number(rec?.opBalDebtor ?? snap?.od ?? assignment.assignedOpDebtor ?? assignment.assignedDebtor) || 0;
-    const closeDebtor =
-      Number(rec?.closingDebtor ?? snap?.cd ?? assignment.assignedDebtor) || 0;
-    const variance = closingAge - opAge;
-    const efforts =
-      Number(rec?.assignOfficerEfforts ?? snap?.ae ?? assignment.assignedAssignEfforts ?? 0) || 0;
-
-    const isPaid = isContractPaidInMonth({
-      lastPayDate,
-      totalCollection: coll,
-      lastPaidAmount,
-      selectedMonth: assignment.monthKey || targetMonth,
-      activeReportMonth: activeReportMonth || targetMonth,
-    });
-
-    const bucket = grouped.get(name) ?? {
-      assignedCount: 0,
-      paidCount: 0,
-      totalDue: 0,
-      totalCollection: 0,
-      openingDebtor: 0,
-      closingDebtor: 0,
-      opAgeSum: 0,
-      closingAgeSum: 0,
-      reducingCount: 0,
-      worseningCount: 0,
-      assignEfforts: 0,
-    };
-
-    bucket.assignedCount += 1;
-    if (isPaid) bucket.paidCount += 1;
-    bucket.totalDue += due;
-    bucket.totalCollection += coll;
-    bucket.openingDebtor += opDebtor;
-    bucket.closingDebtor += closeDebtor;
-    bucket.opAgeSum += opAge;
-    bucket.closingAgeSum += closingAge;
-    if (variance <= -0.05) bucket.reducingCount += 1;
-    else if (variance >= 0.05) bucket.worseningCount += 1;
-    bucket.assignEfforts += efforts;
-
-    grouped.set(name, bucket);
-  }
-
-  for (const [staffName, s] of grouped.entries()) {
-    const collectionPct =
-      s.totalDue > 0 ? Math.min(200, Math.round((s.totalCollection / s.totalDue) * 1000) / 10) : 0;
-    result[staffName] = {
-      staffName,
-      assignedCount: s.assignedCount,
-      paidCount: s.paidCount,
-      pendingCount: Math.max(0, s.assignedCount - s.paidCount),
-      totalDue: Math.round(s.totalDue),
-      totalCollection: Math.round(s.totalCollection),
-      collectionPct,
-      openingDebtor: Math.round(s.openingDebtor),
-      closingDebtor: Math.round(s.closingDebtor),
-      debtorReduction: Math.round(s.openingDebtor - s.closingDebtor),
-      avgOpAge: s.assignedCount > 0 ? Math.round((s.opAgeSum / s.assignedCount) * 100) / 100 : 0,
-      avgClosingAge:
-        s.assignedCount > 0 ? Math.round((s.closingAgeSum / s.assignedCount) * 100) / 100 : 0,
-      reducingCount: s.reducingCount,
-      worseningCount: s.worseningCount,
-      assignEfforts: s.assignEfforts,
-    };
-  }
-
-  return result;
-}
-
-export function buildDailyAersSnapshot(
-  aersRecords: AersRecord[],
-  aersMeta: AersMetadata,
-  staffAssignments?: StaffAssignedContract[],
-  compactLookup?: Record<string, CompactContractSnapshot>,
-): MonthlySnapshot {
-  const todayISO = getTodayISO();
-  const snapDate = todayISO;
-  const monthKey = snapDate.slice(0, 7);
-  const dateObj = new Date(`${snapDate}T00:00:00`);
-  const label = Number.isNaN(dateObj.getTime())
-    ? snapDate
-    : dateObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-
-  const bm = aersMeta.bmBranchSnapshot;
-  const openingNpl =
-    bm?.totalOpNpl ?? aersRecords.reduce((s, r) => s + (r.opNpl || 0), 0);
-  const openingNplCount =
-    bm?.openingNplCount ?? aersRecords.filter((r) => (r.opNpl || 0) > 0).length;
-  const closingNpl =
-    bm?.totalClosingNpl ?? aersRecords.reduce((s, r) => s + (r.npl || 0), 0);
-  const closingNplCount =
-    bm?.closingNplCount ?? aersRecords.filter((r) => (r.npl || 0) > 0).length;
-
-  const totalPortfolioCount =
-    bm?.totalContracts ??
-    (bm?.ageBuckets?.reduce((s, b) => s + b.count, 0) || aersRecords.length);
-  const belowOneCount =
-    bm?.belowOneCount ??
-    (bm?.ageBuckets
-      ? (bm.ageBuckets[0]?.count || 0) + (bm.ageBuckets[1]?.count || 0)
-      : aersRecords.filter((r) => (r.currentAge || 0) <= 1.0).length);
-  const ratio90Pct =
-    totalPortfolioCount > 0
-      ? Math.round((belowOneCount / totalPortfolioCount) * 1000) / 10
-      : 0;
-
-  const branchDebtor =
-    bm?.ageBuckets && bm.ageBuckets.length > 0
-      ? bm.ageBuckets.reduce((s, b) => s + (b.closingDebtor || 0), 0)
-      : aersRecords.reduce((s, r) => s + (r.closingDebtor || 0), 0);
-
-  let branchDue = 0;
-  let branchColl = 0;
-  if (bm && (bm.roPerformance.length > 0 || bm.moPerformance.length > 0)) {
-    const allOfficers = [...bm.roPerformance, ...bm.moPerformance];
-    branchDue = allOfficers.reduce((s, o) => s + (o.dueBudget || 0), 0);
-    branchColl = allOfficers.reduce((s, o) => s + (o.totalCollection || 0), 0);
-  } else {
-    for (const r of aersRecords) {
-      branchDue += r.dueBudgetMonth || r.currentMonthDue || 0;
-      branchColl += r.totalCollection || 0;
-    }
-  }
-  const branchCollectionPct =
-    branchDue > 0
-      ? Math.min(200, Math.round((branchColl / branchDue) * 1000) / 10)
-      : 0;
-
-  const savedRecs = aersRecords.filter((r) =>
-    isNplSavedAccount({
-      opNpl: r.opNpl,
-      opAge: r.opAge,
-      npl: r.npl,
-      actualDpd: r.actualDpd,
-      monthEndForecastDpd: r.monthEndForecastDpd,
-      totalCollection: r.totalCollection,
-      lastPaidAmount: r.lastPaidAmount,
-    }),
-  );
-  const nplSavedAmount = savedRecs.reduce(
-    (s, r) => s + getSavedNplCapitalValue(r),
-    0,
-  );
-  const fallenRecs = aersRecords.filter((r) => isFallenNplAccount(r));
-  const newNplAmount = fallenRecs.reduce(
-    (s, r) => s + getCapitalNplExposure(r),
-    0,
-  );
-
-  const activeReportMonth = getActiveReportMonthKey(aersMeta);
-  const activeSys = captureSystemActiveDateTime();
-  return {
-    id: `snap_${snapDate}`,
-    label,
-    monthKey,
-    snapshotDate: snapDate,
-    uploadedAt: activeSys.isoTimestamp,
-    trackedCount: totalPortfolioCount,
-    trackedDebtor: branchDebtor,
-    trackedNpl: closingNpl,
-    openingNpl,
-    openingNplCount,
-    closingNplCount,
-    belowOneCount,
-    totalPortfolioCount,
-    ratio90Pct,
-    nplSavedAmount,
-    nplSavedCount: savedRecs.length,
-    newNplAmount,
-    fallenNplCount: fallenRecs.length,
-    collectionPct: branchCollectionPct,
-    branchCount: totalPortfolioCount,
-    branchDebtor,
-    branchNpl: closingNpl,
-    branchCollectionPct,
-    sourceFile: aersMeta.fileName,
-    staffDailyStats:
-      staffAssignments && staffAssignments.length > 0
-        ? computeStaffDailySnapshotMap(
-            aersRecords,
-            staffAssignments,
-            monthKey,
-            compactLookup,
-            activeReportMonth,
-          )
-        : undefined,
-  };
-}
-
