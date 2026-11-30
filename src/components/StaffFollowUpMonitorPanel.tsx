@@ -318,21 +318,19 @@ export function StaffFollowUpMonitorPanel({
       const mrp = mrpMap?.get(tok);
       const opAge =
         Number(mrp?.opAge ?? aers?.opAge ?? snap?.oa ?? aers?.currentAge ?? snap?.ca) || 0;
-      const due =
-        Number(
-          mrp?.dueBudgetMonth ||
-            aers?.currentMonthDue ||
-            aers?.dueBudgetMonth ||
-            snap?.du,
-        ) || 0;
-      const opDeb =
+      const opDebtorVal =
         Number(mrp?.opBalDebtor ?? aers?.opBalDebtor ?? snap?.od) || 0;
-      const closeDeb =
+      const closeDebtorVal =
         Number(mrp?.closingDebtor ?? aers?.closingDebtor ?? snap?.cd) || 0;
-      const derivedColl = opDeb > closeDeb ? opDeb - closeDeb : 0;
-      const coll =
-        Number(mrp?.totalCollection ?? aers?.totalCollection ?? snap?.co) ||
-        derivedColl;
+      const estimatedDebtorPay =
+        opDebtorVal > closeDebtorVal ? opDebtorVal - closeDebtorVal : 0;
+
+      const due =
+        Number(mrp?.dueBudgetMonth || aers?.currentMonthDue || aers?.dueBudgetMonth || snap?.du) ||
+        0;
+      const explicitColl =
+        Number(mrp?.totalCollection ?? aers?.totalCollection ?? snap?.co) || 0;
+      const coll = explicitColl > 0 ? explicitColl : estimatedDebtorPay;
 
       itemsToAdd.push({
         contractNo: aers?.contractNo ?? tok,
@@ -340,8 +338,8 @@ export function StaffFollowUpMonitorPanel({
         monthKey: selectedMonth,
         assignedAt: today,
         assignedOpAge: opAge,
-        assignedOpDebtor: opDeb,
-        assignedDebtor: closeDeb,
+        assignedOpDebtor: opDebtorVal,
+        assignedDebtor: closeDebtorVal,
         assignedOpNpl: Number(mrp?.opNpl ?? aers?.opNpl ?? snap?.on) || 0,
         assignedNpl: Number(mrp?.npl ?? aers?.npl ?? snap?.np) || 0,
         assignedDue: due,
@@ -353,7 +351,7 @@ export function StaffFollowUpMonitorPanel({
           normalizeDateToIso(mrp?.lastPayDate || aers?.lastPayDate || snap?.lp || '') ||
           undefined,
         assignedLastPaidAmount:
-          Number(mrp?.lastPaidAmount ?? aers?.lastPaidAmount ?? snap?.la) || derivedColl,
+          Number(mrp?.lastPaidAmount ?? aers?.lastPaidAmount ?? snap?.la) || estimatedDebtorPay,
         assignedAssignEfforts: Number(aers?.assignOfficerEfforts ?? snap?.ae) || 0,
         assignedTotalEfforts: Number(aers?.totalEfforts ?? snap?.te) || 0,
         note: assignNote.trim() || undefined,
@@ -375,6 +373,7 @@ export function StaffFollowUpMonitorPanel({
       const snap = compactLookup?.[key];
       const mrp = mrpMap?.get(key);
 
+      // Opening Debtor ("OP Debtor") vs Current Debtor ("DEBTOR")
       const opDebtor =
         Number(
           mrp?.opBalDebtor ??
@@ -415,16 +414,26 @@ export function StaffFollowUpMonitorPanel({
             0,
         ) || 0;
 
+      const rawLastPaidAmt =
+        Number(
+          mrp?.lastPaidAmount ??
+            aers?.lastPaidAmount ??
+            snap?.la ??
+            assignment.assignedLastPaidAmount ??
+            0,
+        ) || 0;
+
+      // Check payment status for the selected month primarily using LAST PAYMENT DATE
       const isPaid = isContractPaidInMonth({
         lastPayDate,
         totalCollection: explicitCollection,
-        lastPaidAmount: Number(mrp?.lastPaidAmount ?? aers?.lastPaidAmount ?? snap?.la ?? 0) || 0,
+        lastPaidAmount: rawLastPaidAmt,
         selectedMonth,
         activeReportMonth,
         mrp,
       });
 
-      // Use explicit collection if available, otherwise use (OP Debtor - Current Debtor) difference
+      // Estimated payment amount = (OP Debtor - DEBTOR) when explicit collection is absent
       const totalCollection =
         explicitCollection > 0
           ? explicitCollection
@@ -433,13 +442,7 @@ export function StaffFollowUpMonitorPanel({
             : 0;
 
       const lastPaidAmount =
-        Number(
-          mrp?.lastPaidAmount ??
-            aers?.lastPaidAmount ??
-            snap?.la ??
-            assignment.assignedLastPaidAmount ??
-            0,
-        ) || (isPaid ? estimatedDebtorPayment : 0);
+        rawLastPaidAmt > 0 ? rawLastPaidAmt : isPaid ? estimatedDebtorPayment : 0;
 
       const pendingDue = Math.max(0, currentMonthDue - totalCollection);
       const collectionPct =
@@ -1333,492 +1336,334 @@ export function StaffFollowUpMonitorPanel({
         </div>
       ) : (
         <>
-      {/* Bulk Assignment Form */}
-      {showAssignForm && (
-        <form
-          onSubmit={handleAssignSubmit}
-          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
-        >
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Assign Monthly Follow-Up Contracts (Bulk Paste)
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Select an Assign User and paste contract numbers (comma, space, or line separated).
-              </p>
-            </div>
-            <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-              {formatMonthLabel(selectedMonth)} · {existingForStaffMonth.size} already assigned to {assignStaff}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <div className="lg:col-span-4 space-y-3">
-              <div>
-                <label
-                  htmlFor="staff-assign-select"
-                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  Assign User
-                </label>
-                <select
-                  id="staff-assign-select"
-                  value={assignStaff}
-                  onChange={(e) => setAssignStaff(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                >
-                  {STAFF_FOLLOWUP_NAMES.map((name) => {
-                    const count = monthAssignments.filter((a) => a.staffName === name).length;
-                    return (
-                      <option key={name} value={name}>
-                        {name} ({count} assigned)
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="staff-assign-note"
-                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  Optional Batch Note
-                </label>
-                <input
-                  id="staff-assign-note"
-                  type="text"
-                  value={assignNote}
-                  onChange={(e) => setAssignNote(e.target.value)}
-                  placeholder="e.g. Week 2 due-date push"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                />
-              </div>
-
-              <div className="pt-1 flex items-center gap-2">
-                <button
-                  type="submit"
-                  disabled={bulkPreview.newCount === 0}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40 transition-colors whitespace-nowrap"
-                >
-                  <UserCheck className="w-3.5 h-3.5" />
-                  Assign {bulkPreview.newCount > 0 ? `${bulkPreview.newCount} ` : ''}to {assignStaff}
-                </button>
-                {bulkInput.trim().length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setBulkInput('')}
-                    className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="lg:col-span-8 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <label
-                  htmlFor="staff-bulk-contracts"
-                  className="font-medium text-slate-700 dark:text-slate-300"
-                >
-                  Bulk Contract Numbers
-                </label>
-                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  {bulkPreview.total} detected · {bulkPreview.matchedAers} in MRP/AERS · {bulkPreview.newCount} new
-                  {bulkPreview.duplicates > 0 ? ` · ${bulkPreview.duplicates} duplicate` : ''}
+          {/* Bulk Assignment Form */}
+          {showAssignForm && (
+            <form
+              onSubmit={handleAssignSubmit}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Assign Monthly Follow-Up Contracts (Bulk Paste)
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Select an Assign User and paste contract numbers (comma, space, or line separated).
+                  </p>
+                </div>
+                <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                  {formatMonthLabel(selectedMonth)} · {existingForStaffMonth.size} already assigned to {assignStaff}
                 </span>
               </div>
-              <textarea
-                id="staff-bulk-contracts"
-                rows={4}
-                value={bulkInput}
-                onChange={(e) => setBulkInput(e.target.value)}
-                placeholder={'Paste contract numbers here (supports 250+ contracts at once)...\nExample:\nWGFBA068748\nWGTWA060977, WGMBA064016'}
-                className="w-full p-3 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-              />
-            </div>
-          </div>
-        </form>
-      )}
 
-      {/* KPI Breakdown Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 tabular-nums">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Assigned Contracts · {filterStaff === 'ALL' ? 'All Users' : filterStaff}
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl font-bold font-mono text-slate-900 dark:text-slate-100">
-              {kpiTotals.assigned}
-            </span>
-            <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-              {kpiTotals.paymentHitPct}% Paid
-            </span>
-          </div>
-          <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-              {kpiTotals.paid} Paid
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="text-amber-700 dark:text-amber-400 font-medium">
-              {kpiTotals.pending} Pending
-            </span>
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Estimated Payment (Op − Current Debtor)
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-xl font-bold font-mono text-emerald-700 dark:text-emerald-400">
-              {formatCompactRs(kpiTotals.totalCollection)}
-            </span>
-            <span className="text-xs font-mono font-semibold text-slate-700 dark:text-slate-300">
-              ({kpiTotals.collectionPct}%)
-            </span>
-          </div>
-          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono">
-            Monthly Due: {formatCompactRs(kpiTotals.totalDue)}
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Op → Closing Debtor Reduction
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span
-              className={`text-xl font-bold font-mono ${
-                kpiTotals.debtorReduction >= 0
-                  ? 'text-emerald-700 dark:text-emerald-400'
-                  : 'text-rose-600 dark:text-rose-400'
-              }`}
-            >
-              {kpiTotals.debtorReduction >= 0 ? '−' : '+'}
-              {formatCompactRs(Math.abs(kpiTotals.debtorReduction))}
-            </span>
-            <span className="text-xs font-mono font-semibold text-slate-600 dark:text-slate-300">
-              ({kpiTotals.debtorReductionPct >= 0 ? '+' : ''}
-              {kpiTotals.debtorReductionPct.toFixed(1)}%)
-            </span>
-          </div>
-          <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-            {formatCompactRs(kpiTotals.totalOpDebtor)} → {formatCompactRs(kpiTotals.totalClosingDebtor)}
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Op Age → Closing Age Movement
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span
-              className={`text-xl font-bold font-mono ${
-                kpiTotals.avgVariance < 0
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : kpiTotals.avgVariance > 0
-                    ? 'text-red-600 dark:text-red-400'
-                    : 'text-slate-900 dark:text-slate-100'
-              }`}
-            >
-              {kpiTotals.avgVariance > 0 ? '+' : ''}
-              {kpiTotals.avgVariance.toFixed(2)}
-            </span>
-            <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-              ({kpiTotals.avgOpAge.toFixed(2)} → {kpiTotals.avgClosingAge.toFixed(2)})
-            </span>
-          </div>
-          <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-              ↓{kpiTotals.reducing} Reducing
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>={kpiTotals.steady} Steady</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-red-600 dark:text-red-400 font-medium">
-              ↑{kpiTotals.worsening} Worsening
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Age-Group Breakdown Strip */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
-        <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
-          <Layers className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-          Assigned Portfolio Breakdown by Closing Age Group
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 tabular-nums">
-          {kpiTotals.ageBuckets.map((b) => (
-            <div
-              key={b.label}
-              className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between"
-            >
-              <span className="text-xs text-slate-500 dark:text-slate-400">{b.label}</span>
-              <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
-                {b.count}
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Staff Comparison Chart */}
-      {activeStaffChartData.length > 0 && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Assign User Due vs. Estimated Collection (Rs. Thousands)
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Live comparison across active Assign Users for {formatMonthLabel(selectedMonth)}
-              </p>
-            </div>
-            <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-              {activeStaffChartData.length} of {STAFF_FOLLOWUP_NAMES.length} active
-            </span>
-          </div>
-
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={activeStaffChartData}
-                margin={{ top: 8, right: 16, left: 0, bottom: 4 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                <XAxis
-                  dataKey="name"
-                  tick={{ fill: axisColor, fontSize: 11 }}
-                  axisLine={{ stroke: gridColor }}
-                  tickLine={false}
-                />
-                <YAxis
-                  tick={{ fill: axisColor, fontSize: 11 }}
-                  axisLine={false}
-                  tickLine={false}
-                  tickFormatter={(v) => `${v}k`}
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: tooltipBg,
-                    borderColor: tooltipBorder,
-                    borderRadius: '8px',
-                    fontSize: '12px',
-                  }}
-                  formatter={(value: unknown, name: unknown) => [
-                    `Rs. ${Number(value || 0).toLocaleString()}k`,
-                    String(name),
-                  ]}
-                />
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
-                <Bar dataKey="dueK" name="Monthly Due (k)" fill="#94a3b8" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="collectedK" name="Collected / Est. Pay (k)" fill="#10b981" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      )}
-
-      {/* 10 Assign User Name Cards — Clicking opens Contract Detail Popup Modal */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Users className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Assign User Performance Cards ({formatMonthLabel(selectedMonth)})
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Paid ratio is calculated from MRP LAST PAYMENT DATE in {formatMonthLabel(selectedMonth)}, and payment amount is estimated from (OP Debtor − DEBTOR). Click any card for contract-wise details.
-              </p>
-            </div>
-          </div>
-          {filterStaff !== 'ALL' && (
-            <button
-              type="button"
-              onClick={() => setFilterStaff('ALL')}
-              className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
-            >
-              <X className="w-3.5 h-3.5" />
-              Show All Users
-            </button>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 tabular-nums">
-          {staffStatsList.map((staff) => {
-            const isSelected = filterStaff === staff.staffName;
-            return (
-              <button
-                key={staff.staffName}
-                type="button"
-                onClick={() => {
-                  setModalStaff(staff.staffName);
-                  setModalFilter('all');
-                  setModalSearch('');
-                  setModalPage(1);
-                  setConfirmClearModal(false);
-                }}
-                className={`text-left p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-2.5 ${
-                  isSelected
-                    ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-500 ring-2 ring-emerald-500/25'
-                    : staff.assignedCount > 0
-                      ? 'bg-white dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600'
-                      : 'bg-slate-50/70 dark:bg-slate-950/30 border-slate-200/70 dark:border-slate-800/70 opacity-75 hover:opacity-100'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <UserAvatar name={staff.staffName} sizeClass="w-8 h-8 text-[10px]" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                        {staff.staffName}
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                        {staff.assignedCount} assigned
-                      </div>
-                    </div>
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div className="lg:col-span-4 space-y-3">
+                  <div>
+                    <label
+                      htmlFor="staff-assign-select"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Assign User
+                    </label>
+                    <select
+                      id="staff-assign-select"
+                      value={assignStaff}
+                      onChange={(e) => setAssignStaff(e.target.value)}
+                      className="w-full px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    >
+                      {STAFF_FOLLOWUP_NAMES.map((name) => {
+                        const count = monthAssignments.filter((a) => a.staffName === name).length;
+                        return (
+                          <option key={name} value={name}>
+                            {name} ({count} assigned)
+                          </option>
+                        );
+                      })}
+                    </select>
                   </div>
 
-                  {staff.overallTrend === 'reducing' && (
-                    <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
-                      <TrendingDown className="w-3.5 h-3.5" />
-                      Red.
-                    </span>
-                  )}
-                  {staff.overallTrend === 'worsening' && (
-                    <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-red-600 dark:text-red-400">
-                      <TrendingUp className="w-3.5 h-3.5" />
-                      Wors.
-                    </span>
-                  )}
-                  {staff.overallTrend === 'steady' && (
-                    <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-400">
-                      <ArrowRight className="w-3.5 h-3.5" />
-                      Steady
-                    </span>
-                  )}
+                  <div>
+                    <label
+                      htmlFor="staff-assign-note"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Optional Batch Note
+                    </label>
+                    <input
+                      id="staff-assign-note"
+                      type="text"
+                      value={assignNote}
+                      onChange={(e) => setAssignNote(e.target.value)}
+                      placeholder="e.g. Week 2 due-date push"
+                      className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                    />
+                  </div>
+
+                  <div className="pt-1 flex items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={bulkPreview.newCount === 0}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40 transition-colors whitespace-nowrap"
+                    >
+                      <UserCheck className="w-3.5 h-3.5" />
+                      Assign {bulkPreview.newCount > 0 ? `${bulkPreview.newCount} ` : ''}to {assignStaff}
+                    </button>
+                    {bulkInput.trim().length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setBulkInput('')}
+                        className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                {staff.assignedCount > 0 ? (
-                  <>
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                          {staff.paidCount} Paid ({staff.paymentHitPct}%)
-                        </span>
-                        <span className="text-amber-700 dark:text-amber-400 font-medium">
-                          {staff.pendingCount} Pending
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-emerald-500 transition-all"
-                          style={{ width: `${Math.min(100, staff.paymentHitPct)}%` }}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-3 gap-1.5 text-[11px]">
-                      <div>
-                        <span className="text-slate-500 dark:text-slate-400 block text-[10px]">
-                          Est. Paid
-                        </span>
-                        <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
-                          {formatCompactRs(staff.totalCollection)}
-                        </span>
-                      </div>
-                      <div className="text-center">
-                        <span className="text-slate-500 dark:text-slate-400 block text-[10px]">
-                          Debtor Red.
-                        </span>
-                        <span
-                          className={`font-mono font-semibold ${
-                            staff.debtorReduction >= 0
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : 'text-rose-600 dark:text-rose-400'
-                          }`}
-                        >
-                          {staff.debtorReduction >= 0 ? '−' : '+'}
-                          {formatCompactRs(Math.abs(staff.debtorReduction))}
-                        </span>
-                      </div>
-                      <div className="text-right">
-                        <span className="text-slate-500 dark:text-slate-400 block text-[10px]">
-                          XP / Eff
-                        </span>
-                        <span
-                          className={`font-mono font-semibold ${
-                            staff.zeroEffortCount > 0
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-blue-600 dark:text-blue-400'
-                          }`}
-                        >
-                          {staff.xp.toLocaleString()} XP
-                        </span>
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <div className="text-[11px] text-slate-400 dark:text-slate-500 pt-1">
-                    Click to inspect or assign above
+                <div className="lg:col-span-8 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <label
+                      htmlFor="staff-bulk-contracts"
+                      className="font-medium text-slate-700 dark:text-slate-300"
+                    >
+                      Bulk Contract Numbers
+                    </label>
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {bulkPreview.total} detected · {bulkPreview.matchedAers} in MRP/AERS · {bulkPreview.newCount} new
+                      {bulkPreview.duplicates > 0 ? ` · ${bulkPreview.duplicates} duplicate` : ''}
+                    </span>
                   </div>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+                  <textarea
+                    id="staff-bulk-contracts"
+                    rows={4}
+                    value={bulkInput}
+                    onChange={(e) => setBulkInput(e.target.value)}
+                    placeholder={'Paste contract numbers here (supports 250+ contracts at once)...\nExample:\nWGFBA068748\nWGTWA060977, WGMBA064016'}
+                    className="w-full p-3 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                </div>
+              </div>
+            </form>
+          )}
 
-      {/* Assign User XP & Leaderboard Section */}
-      <section
-        aria-label="Assign User XP Leaderboard"
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs"
-      >
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-zinc-900 via-zinc-900 to-red-950 text-white flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Trophy className="w-5 h-5 text-amber-300 shrink-0" />
-            <div>
-              <h3 className="text-sm font-bold tracking-tight">
-                Assign User XP Leaderboard ({formatMonthLabel(selectedMonth)})
-              </h3>
-              <p className="text-[11px] text-zinc-300">
-                Ranked strictly by assigned contracts Paid Hit Ratio, Due Collection %, Opening → Closing Debtor Reduction, and Follow-Up Efforts.
-              </p>
+          {/* KPI Breakdown Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 tabular-nums">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Assigned Contracts · {filterStaff === 'ALL' ? 'All Users' : filterStaff}
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-2xl font-bold font-mono text-slate-900 dark:text-slate-100">
+                  {kpiTotals.assigned}
+                </span>
+                <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                  {kpiTotals.paymentHitPct}% Paid
+                </span>
+              </div>
+              <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                  {kpiTotals.paid} Paid
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="text-amber-700 dark:text-amber-400 font-medium">
+                  {kpiTotals.pending} Pending
+                </span>
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Estimated Payment / Collection
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-xl font-bold font-mono text-emerald-700 dark:text-emerald-400">
+                  {formatCompactRs(kpiTotals.totalCollection)}
+                </span>
+                <span className="text-xs font-mono font-semibold text-slate-700 dark:text-slate-300">
+                  ({kpiTotals.collectionPct}%)
+                </span>
+              </div>
+              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono">
+                Monthly Due: {formatCompactRs(kpiTotals.totalDue)}
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Op Debtor → Current Debtor
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span
+                  className={`text-xl font-bold font-mono ${
+                    kpiTotals.debtorReduction >= 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  {kpiTotals.debtorReduction >= 0 ? '−' : '+'}
+                  {formatCompactRs(Math.abs(kpiTotals.debtorReduction))}
+                </span>
+                <span className="text-xs font-mono font-semibold text-slate-600 dark:text-slate-300">
+                  ({kpiTotals.debtorReductionPct >= 0 ? '+' : ''}
+                  {kpiTotals.debtorReductionPct.toFixed(1)}%)
+                </span>
+              </div>
+              <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                {formatCompactRs(kpiTotals.totalOpDebtor)} → {formatCompactRs(kpiTotals.totalClosingDebtor)}
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Op Age → Closing Age Movement
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span
+                  className={`text-xl font-bold font-mono ${
+                    kpiTotals.avgVariance < 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : kpiTotals.avgVariance > 0
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-slate-900 dark:text-slate-100'
+                  }`}
+                >
+                  {kpiTotals.avgVariance > 0 ? '+' : ''}
+                  {kpiTotals.avgVariance.toFixed(2)}
+                </span>
+                <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                  ({kpiTotals.avgOpAge.toFixed(2)} → {kpiTotals.avgClosingAge.toFixed(2)})
+                </span>
+              </div>
+              <div className="mt-1.5 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                  ↓{kpiTotals.reducing} Reducing
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>={kpiTotals.steady} Steady</span>
+                <span aria-hidden="true">·</span>
+                <span className="text-red-600 dark:text-red-400 font-medium">
+                  ↑{kpiTotals.worsening} Worsening
+                </span>
+              </div>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-zinc-200">
-            <span className="px-2 py-0.5 rounded bg-white/10">Paid % ×12</span>
-            <span className="px-2 py-0.5 rounded bg-white/10">Coll % ×14</span>
-            <span className="px-2 py-0.5 rounded bg-white/10">Debtor Red. XP</span>
-            <span className="px-2 py-0.5 rounded bg-white/10">Efforts +12</span>
-          </div>
-        </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-              <tr>
-                <th className="py-2.5 px-4">Rank</th>
-                <th className="py-2.5 px-3">Assign User &amp; Tier</th>
-                <th className="py-2.5 px-3 text-right">Contracts</th>
-                <th className="py-2.5 px-3 text-right">Paid Hit %</th>
-                <th className="py-2.5 px-3 text-right">Collection %</th>
-                <th className="py-2.5 px-3 text-right">Op → Close Debtor Reduction</th>
-                <th className="py-2.5 px-3 text-right">Efforts</th>
-                <th className="py-2.5 px-4 text-right">Total XP</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
-              {assignXpLeaderboard.map((staff, idx) => {
-                const rank = idx + 1;
+          {/* Age-Group Breakdown Strip */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+              <Layers className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              Assigned Portfolio Breakdown by Closing Age Group
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 tabular-nums">
+              {kpiTotals.ageBuckets.map((b) => (
+                <div
+                  key={b.label}
+                  className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between"
+                >
+                  <span className="text-xs text-slate-500 dark:text-slate-400">{b.label}</span>
+                  <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                    {b.count}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Staff Comparison Chart */}
+          {activeStaffChartData.length > 0 && (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Assign User Due vs. Estimated Payment (Rs. Thousands)
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Live comparison across active Assign Users for {formatMonthLabel(selectedMonth)}
+                  </p>
+                </div>
+                <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                  {activeStaffChartData.length} of {STAFF_FOLLOWUP_NAMES.length} active
+                </span>
+              </div>
+
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={activeStaffChartData}
+                    margin={{ top: 8, right: 16, left: 0, bottom: 4 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                    <XAxis
+                      dataKey="name"
+                      tick={{ fill: axisColor, fontSize: 11 }}
+                      axisLine={{ stroke: gridColor }}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tick={{ fill: axisColor, fontSize: 11 }}
+                      axisLine={false}
+                      tickLine={false}
+                      tickFormatter={(v) => `${v}k`}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: tooltipBg,
+                        borderColor: tooltipBorder,
+                        borderRadius: '8px',
+                        fontSize: '12px',
+                      }}
+                      formatter={(value: unknown, name: unknown) => [
+                        `Rs. ${Number(value || 0).toLocaleString()}k`,
+                        String(name),
+                      ]}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Bar dataKey="dueK" name="Monthly Due (k)" fill="#94a3b8" radius={[4, 4, 0, 0]} />
+                    <Bar
+                      dataKey="collectedK"
+                      name="Est. Payment (k)"
+                      fill="#10b981"
+                      radius={[4, 4, 0, 0]}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
+
+          {/* 10 Assign User Name Cards — Clicking opens Contract Detail Popup Modal */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Assign User Performance Cards ({formatMonthLabel(selectedMonth)})
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Paid status is verified from MRP Column L (LAST PAYMENT DATE) in {formatMonthLabel(selectedMonth)}, and payment amount from (OP Debtor − DEBTOR). Click any card for contract-wise details.
+                  </p>
+                </div>
+              </div>
+              {filterStaff !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setFilterStaff('ALL')}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Show All Users
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3 tabular-nums">
+              {staffStatsList.map((staff) => {
+                const isSelected = filterStaff === staff.staffName;
                 return (
-                  <tr
-                    key={`lb_${staff.staffName}`}
+                  <button
+                    key={staff.staffName}
+                    type="button"
                     onClick={() => {
                       setModalStaff(staff.staffName);
                       setModalFilter('all');
@@ -1826,94 +1671,257 @@ export function StaffFollowUpMonitorPanel({
                       setModalPage(1);
                       setConfirmClearModal(false);
                     }}
-                    className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer transition-colors"
+                    className={`text-left p-3.5 rounded-xl border transition-all flex flex-col justify-between gap-2.5 ${
+                      isSelected
+                        ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-500 ring-2 ring-emerald-500/25'
+                        : staff.assignedCount > 0
+                          ? 'bg-white dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 hover:border-blue-400 dark:hover:border-blue-600'
+                          : 'bg-slate-50/70 dark:bg-slate-950/30 border-slate-200/70 dark:border-slate-800/70 opacity-75 hover:opacity-100'
+                    }`}
                   >
-                    <td className="py-2.5 px-4 font-mono font-bold">
-                      {rank === 1 ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500 text-white text-[11px]">
-                          <Crown className="w-3 h-3" />
-                          #1
-                        </span>
-                      ) : rank === 2 ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-700 text-white text-[11px]">
-                          <Medal className="w-3 h-3" />
-                          #2
-                        </span>
-                      ) : rank === 3 ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-700 text-white text-[11px]">
-                          <Award className="w-3 h-3" />
-                          #3
-                        </span>
-                      ) : (
-                        <span className="text-slate-500 pl-1">#{rank}</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <div className="flex items-center gap-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         <UserAvatar name={staff.staffName} sizeClass="w-8 h-8 text-[10px]" />
-                        <div>
-                          <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
                             {staff.staffName}
-                            <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                              LV {staff.level}
-                            </span>
                           </div>
-                          <span
-                            className={`inline-block mt-0.5 px-1.5 py-0.2 text-[10px] font-semibold rounded border ${staff.tier.badgeClass}`}
-                          >
-                            {staff.tier.name}
-                          </span>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                            {staff.assignedCount} assigned
+                          </div>
                         </div>
                       </div>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-800 dark:text-slate-200">
-                      {staff.assignedCount}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono">
-                      <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                        {staff.paymentHitPct}%
-                      </span>
-                      <div className="text-[10px] text-slate-500">
-                        {staff.paidCount}/{staff.assignedCount} Paid
+
+                      {staff.overallTrend === 'reducing' && (
+                        <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                          <TrendingDown className="w-3.5 h-3.5" />
+                          Red.
+                        </span>
+                      )}
+                      {staff.overallTrend === 'worsening' && (
+                        <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-red-600 dark:text-red-400">
+                          <TrendingUp className="w-3.5 h-3.5" />
+                          Wors.
+                        </span>
+                      )}
+                      {staff.overallTrend === 'steady' && (
+                        <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                          <ArrowRight className="w-3.5 h-3.5" />
+                          Steady
+                        </span>
+                      )}
+                    </div>
+
+                    {staff.assignedCount > 0 ? (
+                      <>
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                              {staff.paidCount} Paid ({staff.paymentHitPct}%)
+                            </span>
+                            <span className="text-amber-700 dark:text-amber-400 font-medium">
+                              {staff.pendingCount} Pending
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-emerald-500 transition-all"
+                              style={{ width: `${Math.min(100, staff.paymentHitPct)}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-3 gap-1.5 text-[11px]">
+                          <div>
+                            <span className="text-slate-500 dark:text-slate-400 block text-[10px]">
+                              Est. Paid
+                            </span>
+                            <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                              {formatCompactRs(staff.totalCollection)}
+                            </span>
+                          </div>
+                          <div className="text-center">
+                            <span className="text-slate-500 dark:text-slate-400 block text-[10px]">
+                              Debtor Red.
+                            </span>
+                            <span
+                              className={`font-mono font-semibold ${
+                                staff.debtorReduction >= 0
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              {staff.debtorReduction >= 0 ? '−' : '+'}
+                              {formatCompactRs(Math.abs(staff.debtorReduction))}
+                            </span>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-slate-500 dark:text-slate-400 block text-[10px]">
+                              XP / Eff
+                            </span>
+                            <span
+                              className={`font-mono font-semibold ${
+                                staff.zeroEffortCount > 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-blue-600 dark:text-blue-400'
+                              }`}
+                            >
+                              {staff.xp.toLocaleString()} XP
+                            </span>
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="text-[11px] text-slate-400 dark:text-slate-500 pt-1">
+                        Click to inspect or assign above
                       </div>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono">
-                      <span className="font-semibold text-slate-900 dark:text-slate-100">
-                        {staff.collectionPct}%
-                      </span>
-                      <div className="text-[10px] text-slate-500">
-                        {formatCompactRs(staff.totalCollection)}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono">
-                      <span
-                        className={`font-bold ${
-                          staff.debtorReduction >= 0
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        {staff.debtorReduction >= 0 ? '−' : '+'}
-                        {formatCompactRs(Math.abs(staff.debtorReduction))}
-                      </span>
-                      <div className="text-[10px] text-slate-500">
-                        {staff.debtorReductionPct >= 0 ? '+' : ''}
-                        {staff.debtorReductionPct.toFixed(1)}%
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-slate-700 dark:text-slate-300">
-                      {staff.assignEfforts}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono font-extrabold text-sm text-red-700 dark:text-red-400">
-                      {staff.xp.toLocaleString()} XP
-                    </td>
-                  </tr>
+                    )}
+                  </button>
                 );
               })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+            </div>
+          </div>
+
+          {/* Assign User XP & Leaderboard Section */}
+          <section
+            aria-label="Assign User XP Leaderboard"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-zinc-900 via-zinc-900 to-red-950 text-white flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Trophy className="w-5 h-5 text-amber-300 shrink-0" />
+                <div>
+                  <h3 className="text-sm font-bold tracking-tight">
+                    Assign User XP Leaderboard ({formatMonthLabel(selectedMonth)})
+                  </h3>
+                  <p className="text-[11px] text-zinc-300">
+                    Ranked strictly by assigned contracts Paid Hit Ratio, Estimated Payment (OP Debtor − DEBTOR), and Follow-Up Efforts.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-zinc-200">
+                <span className="px-2 py-0.5 rounded bg-white/10">Paid % ×12</span>
+                <span className="px-2 py-0.5 rounded bg-white/10">Coll % ×14</span>
+                <span className="px-2 py-0.5 rounded bg-white/10">Debtor Red. XP</span>
+                <span className="px-2 py-0.5 rounded bg-white/10">Efforts +12</span>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  <tr>
+                    <th className="py-2.5 px-4">Rank</th>
+                    <th className="py-2.5 px-3">Assign User &amp; Tier</th>
+                    <th className="py-2.5 px-3 text-right">Contracts</th>
+                    <th className="py-2.5 px-3 text-right">Paid Hit %</th>
+                    <th className="py-2.5 px-3 text-right">Est. Paid Amount</th>
+                    <th className="py-2.5 px-3 text-right">Op → Close Debtor Reduction</th>
+                    <th className="py-2.5 px-3 text-right">Efforts</th>
+                    <th className="py-2.5 px-4 text-right">Total XP</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+                  {assignXpLeaderboard.map((staff, idx) => {
+                    const rank = idx + 1;
+                    return (
+                      <tr
+                        key={`lb_${staff.staffName}`}
+                        onClick={() => {
+                          setModalStaff(staff.staffName);
+                          setModalFilter('all');
+                          setModalSearch('');
+                          setModalPage(1);
+                          setConfirmClearModal(false);
+                        }}
+                        className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer transition-colors"
+                      >
+                        <td className="py-2.5 px-4 font-mono font-bold">
+                          {rank === 1 ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500 text-white text-[11px]">
+                              <Crown className="w-3 h-3" />
+                              #1
+                            </span>
+                          ) : rank === 2 ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-700 text-white text-[11px]">
+                              <Medal className="w-3 h-3" />
+                              #2
+                            </span>
+                          ) : rank === 3 ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-700 text-white text-[11px]">
+                              <Award className="w-3 h-3" />
+                              #3
+                            </span>
+                          ) : (
+                            <span className="text-slate-500 pl-1">#{rank}</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-2.5">
+                            <UserAvatar name={staff.staffName} sizeClass="w-8 h-8 text-[10px]" />
+                            <div>
+                              <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                                {staff.staffName}
+                                <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                  LV {staff.level}
+                                </span>
+                              </div>
+                              <span
+                                className={`inline-block mt-0.5 px-1.5 py-0.2 text-[10px] font-semibold rounded border ${staff.tier.badgeClass}`}
+                              >
+                                {staff.tier.name}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-800 dark:text-slate-200">
+                          {staff.assignedCount}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono">
+                          <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                            {staff.paymentHitPct}%
+                          </span>
+                          <div className="text-[10px] text-slate-500">
+                            {staff.paidCount}/{staff.assignedCount} Paid
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono">
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                            {formatCompactRs(staff.totalCollection)}
+                          </span>
+                          <div className="text-[10px] text-slate-500">
+                            {staff.collectionPct}% of Due
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono">
+                          <span
+                            className={`font-bold ${
+                              staff.debtorReduction >= 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {staff.debtorReduction >= 0 ? '−' : '+'}
+                            {formatCompactRs(Math.abs(staff.debtorReduction))}
+                          </span>
+                          <div className="text-[10px] text-slate-500">
+                            {staff.debtorReductionPct >= 0 ? '+' : ''}
+                            {staff.debtorReductionPct.toFixed(1)}%
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono text-slate-700 dark:text-slate-300">
+                          {staff.assignEfforts}
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-mono font-extrabold text-sm text-red-700 dark:text-red-400">
+                          {staff.xp.toLocaleString()} XP
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </>
       )}
 
@@ -1938,14 +1946,14 @@ export function StaffFollowUpMonitorPanel({
                     {modalStaff} — Assigned Contracts ({modalContracts.length})
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {formatMonthLabel(selectedMonth)} · DPD / Debtor, Call / Effort Status, and Arrears Age Movement
+                    {formatMonthLabel(selectedMonth)} · Last Payment Date, OP Debtor vs Current Debtor, and Estimated Payment
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center gap-2">
-                {evaluatedContracts.some((c) => c.assignment.staffName === modalStaff) && (
-                  confirmClearModal ? (
+                {evaluatedContracts.some((c) => c.assignment.staffName === modalStaff) &&
+                  (confirmClearModal ? (
                     <div className="inline-flex items-center gap-1.5 text-xs">
                       <button
                         type="button"
@@ -1974,8 +1982,7 @@ export function StaffFollowUpMonitorPanel({
                       <Trash2 className="w-3.5 h-3.5" />
                       Clear Month
                     </button>
-                  )
-                )}
+                  ))}
 
                 <button
                   type="button"
@@ -1993,10 +2000,10 @@ export function StaffFollowUpMonitorPanel({
                 {(
                   [
                     { id: 'all', label: 'All' },
-                    { id: 'reducing', label: 'Reducing ↓' },
-                    { id: 'worsening', label: 'Worsening ↑' },
                     { id: 'paid', label: 'Paid' },
                     { id: 'pending', label: 'Pending' },
+                    { id: 'reducing', label: 'Reducing ↓' },
+                    { id: 'worsening', label: 'Worsening ↑' },
                     { id: 'zero_effort', label: '0 Efforts' },
                   ] as const
                 ).map((tab) => (
@@ -2043,7 +2050,7 @@ export function StaffFollowUpMonitorPanel({
                   <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                     <tr>
                       <th className="py-2.5 px-4">Contract &amp; Client</th>
-                      <th className="py-2.5 px-3 text-right">DPD / Debtor</th>
+                      <th className="py-2.5 px-3 text-right">OP Debtor → Debtor / Est. Paid</th>
                       <th className="py-2.5 px-3">Call / Effort Status</th>
                       <th className="py-2.5 px-4 text-right">Age Trend &amp; Action</th>
                     </tr>
@@ -2083,7 +2090,7 @@ export function StaffFollowUpMonitorPanel({
                                 <CheckCircle2 className="w-3 h-3" />
                                 Paid ({item.lastPayDate || formatMonthLabel(selectedMonth)})
                                 {item.totalCollection > 0
-                                  ? ` · Est. Pay ${formatCompactRs(item.totalCollection)}`
+                                  ? ` · Est. Paid ${formatCompactRs(item.totalCollection)}`
                                   : ''}
                               </span>
                             ) : (
@@ -2113,18 +2120,18 @@ export function StaffFollowUpMonitorPanel({
                           <div className="text-[11px] text-slate-700 dark:text-slate-300">
                             Cur: {formatCurrencyRs(item.closingDebtor)}
                           </div>
-                          {item.opDebtor !== 0 && (
-                            <div
-                              className={`text-[10px] font-semibold ${
-                                item.debtorReduction >= 0
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-rose-600 dark:text-rose-400'
-                              }`}
-                            >
-                              Op {formatCompactRs(item.opDebtor)} → {item.debtorReduction >= 0 ? '−' : '+'}
-                              {formatCompactRs(Math.abs(item.debtorReduction))}
-                            </div>
-                          )}
+                          <div
+                            className={`text-[10px] font-semibold ${
+                              item.debtorReduction >= 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            Op {formatCompactRs(item.opDebtor)} →{' '}
+                            {item.debtorReduction >= 0
+                              ? `Est. Paid ${formatCompactRs(item.debtorReduction)}`
+                              : `+${formatCompactRs(Math.abs(item.debtorReduction))}`}
+                          </div>
                           <div className="text-[10px] text-slate-500">
                             Age: {item.opAge.toFixed(2)} → {item.closingAge.toFixed(2)}
                           </div>
