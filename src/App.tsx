@@ -653,6 +653,12 @@ export default function App() {
 
   useEffect(() => {
     const timer = setInterval(() => {
+      try {
+        const snoozeVal = localStorage.getItem('wg_v2_backup_snooze_until');
+        if (snoozeVal && Number(snoozeVal) > Date.now()) {
+          return;
+        }
+      } catch {}
       const due = evaluateWeeklyBackupSchedule(weeklyBackupSchedule);
       if (due && !weeklyBackupPromptOpen) {
         setWeeklyBackupPromptOpen(true);
@@ -807,9 +813,24 @@ export default function App() {
           snapshotsCount={monthlySnapshots.length}
           staffAssignmentsCount={staffAssignments.length}
           uploadHistoryCount={uploadHistory.length}
-          onConfirmDownload={() => setWeeklyBackupPromptOpen(false)}
-          onSnoozeTwoHours={() => setWeeklyBackupPromptOpen(false)}
-          onSkipThisWeek={() => setWeeklyBackupPromptOpen(false)}
+          onConfirmDownload={() => {
+            try {
+              localStorage.setItem('wg_v2_backup_snooze_until', String(Date.now() + 86400_000 * 7));
+            } catch {}
+            setWeeklyBackupPromptOpen(false);
+          }}
+          onSnoozeTwoHours={() => {
+            try {
+              localStorage.setItem('wg_v2_backup_snooze_until', String(Date.now() + 7200_000));
+            } catch {}
+            setWeeklyBackupPromptOpen(false);
+          }}
+          onSkipThisWeek={() => {
+            try {
+              localStorage.setItem('wg_v2_backup_snooze_until', String(Date.now() + 86400_000 * 7));
+            } catch {}
+            setWeeklyBackupPromptOpen(false);
+          }}
         />
       )}
 

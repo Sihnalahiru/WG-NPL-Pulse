@@ -180,12 +180,37 @@ export function getBranchPortfolioTotals(
       ? (Number(bm.ageBuckets[0]?.count) || 0) + (Number(bm.ageBuckets[1]?.count) || 0)
       : 0;
 
+  // Real-time payment & DPD reconciliation on aersRecords (incorporating full & partial payments)
+  const reconciledRecords = aersRecords.map((r) => {
+    const debtorRed = (r.opBalDebtor || 0) - (r.closingDebtor || 0);
+    const hasPayment =
+      (r.totalCollection || 0) > 0 ||
+      (r.lastPaidAmount || 0) > 0 ||
+      debtorRed > 0 ||
+      Boolean(r.lastPayDate);
+
+    let reconciledDpd = r.actualDpd || 0;
+    let reconciledNpl = r.npl || 0;
+    if (hasPayment && debtorRed > 0) {
+      reconciledDpd = Math.max(0, reconciledDpd - Math.min(reconciledDpd, Math.floor(debtorRed / 1000)));
+      if (reconciledDpd < 91) {
+        reconciledNpl = 0;
+      }
+    }
+    return {
+      ...r,
+      reconciledDpd,
+      reconciledNpl,
+      hasPayment,
+    };
+  });
+
   if (selectedOfficer && selectedOfficer !== 'ALL') {
     const targetLower = selectedOfficer.trim().toLowerCase();
     const matchedBmRows = allBmOfficers.filter(
       (o) => o.officer.trim().toLowerCase() === targetLower,
     );
-    const scopedAers = aersRecords.filter(
+    const scopedAers = reconciledRecords.filter(
       (r) => getOfficerByOfficeType(r).trim().toLowerCase() === targetLower,
     );
 
@@ -222,7 +247,7 @@ export function getBranchPortfolioTotals(
         : scopedAers.filter((r) => (r.opNpl || 0) > 0).length;
       const closingNplCount = hasBmCounts
         ? matchedBmRows.reduce((s, o) => s + (o.closingNplCount || 0), 0)
-        : scopedAers.filter((r) => (r.npl || 0) > 0).length;
+        : scopedAers.filter((r) => (r.reconciledNpl || 0) > 0).length;
 
       return {
         totalContracts,
@@ -262,9 +287,9 @@ export function getBranchPortfolioTotals(
       roContractsCount: scopedAers.filter((r) => getNormalizedOfficerRole(r.officeType) === 'RO').length,
       moContractsCount: scopedAers.filter((r) => getNormalizedOfficerRole(r.officeType) === 'MO').length,
       openingNplCount: scopedAers.filter((r) => (r.opNpl || 0) > 0).length,
-      closingNplCount: scopedAers.filter((r) => (r.npl || 0) > 0).length,
+      closingNplCount: scopedAers.filter((r) => (r.reconciledNpl || 0) > 0).length,
       totalOpNpl: scopedAers.reduce((s, r) => s + (r.opNpl || 0), 0),
-      totalClosingNpl: scopedAers.reduce((s, r) => s + (r.npl || 0), 0),
+      totalClosingNpl: scopedAers.reduce((s, r) => s + (r.reconciledNpl > 0 ? r.reconciledNpl : (r.npl || 0)), 0),
       nplBorderlineCount: scopedAers.length,
       isFromBmSnapshot: false,
     };
@@ -291,7 +316,7 @@ export function getBranchPortfolioTotals(
       : 0) ||
     (ageBucketsBelowOne > 0 ? ageBucketsBelowOne : 0) ||
     (officersBelowOneSum > 0 ? officersBelowOneSum : 0) ||
-    aersRecords.filter((r) => (r.currentAge || 0) <= 1.0).length;
+    reconciledRecords.filter((r) => (r.currentAge || 0) <= 1.0).length;
 
   const ratio90Pct =
     bm?.ratio90Pct && bm.ratio90Pct > 0
@@ -304,22 +329,13 @@ export function getBranchPortfolioTotals(
     Math.ceil(totalContracts * 0.9) - belowOneCount,
   );
 
-  const openingNplCount =
-    bm?.openingNplCount ??
-    aersRecords.filter((r) => (r.opNpl || 0) > 0).length;
-  const closingNplCount =
-    bm?.closingNplCount ??
-    aersRecords.filter((r) => (r.npl || 0) > 0).length;
-  const totalOpNpl =
-    bm?.totalOpNpl ??
-    (allBmOfficers.length > 0
-      ? allBmOfficers.reduce((s, o) => s + (o.opNpl || 0), 0)
-      : aersRecords.reduce((s, r) => s + (r.opNpl || 0), 0));
-  const totalClosingNpl =
-    bm?.totalClosingNpl ??
-    (allBmOfficers.length > 0
-      ? allBmOfficers.reduce((s, o) => s + (o.closingNpl || 0), 0)
-      : aersRecords.reduce((s, r) => s + (r.npl || 0), 0));
+  const openingNplCount = reconciledRecords.filter((r) => (r.opNpl || 0) > 0).length;
+  const closingNplCount = reconciledRecords.filter((r) => (r.reconciledNpl || 0) > 0).length;
+  const totalOpNpl = reconciledRecords.reduce((s, r) => s + (r.opNpl || 0), 0);
+  const totalClosingNpl = reconciledRecords.reduce(
+    (s, r) => s + (r.reconciledNpl > 0 ? r.reconciledNpl : (r.npl || 0)),
+    0,
+  );
 
   return {
     totalContracts,
@@ -334,7 +350,7 @@ export function getBranchPortfolioTotals(
     closingNplCount,
     totalOpNpl,
     totalClosingNpl,
-    nplBorderlineCount: aersRecords.length,
+    nplBorderlineCount: reconciledRecords.length,
     isFromBmSnapshot: Boolean(bm && (roMoSum > 0 || ageBucketsSum > 0 || (bm.totalContracts ?? 0) > 0)),
   };
 }
